@@ -36,6 +36,8 @@ internal enum class Artwork(val caption: String) {
     BATCH("FROM BARREL TO BOTTLE"),
     MARKETING("SHARE YOUR STORY"),
     COMPETITION("CELEBRATE THE CRAFT"),
+    INDUSTRY("BUILD YOUR EMPIRE"),
+    LINEAGE("A LEGACY IN EVERY BOTTLE"),
     EVENTS("THE STORY SO FAR"),
     FINANCIALS("KEEPING THE BOOKS"),
     SETTINGS("YOUR DISTILLERY"),
@@ -58,8 +60,18 @@ internal fun DistilleryPhoto(modifier: Modifier) {
 
 @Composable
 internal fun ScreenBanner(title: String, artwork: Artwork) {
-    Box(Modifier.fillMaxWidth().height(116.dp)) {
-        DistilleryPhoto(Modifier.fillMaxSize())
+    Box(Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(20.dp)).background(
+        Brush.horizontalGradient(listOf(Color(0xFF21170F), Color(0xFF704324))),
+    )) {
+        Canvas(Modifier.fillMaxSize()) {
+            val glow = Color(0xFFFFD49B)
+            drawCircle(glow.copy(alpha = .08f), size.height * .9f, Offset(size.width * .86f, size.height * .65f))
+            drawCircle(glow.copy(alpha = .12f), size.height * .6f, Offset(size.width * .86f, size.height * .65f), style = Stroke(2.dp.toPx()))
+            repeat(6) { index ->
+                val x = size.width * .62f + index * 22.dp.toPx()
+                drawLine(glow.copy(alpha = .07f), Offset(x, 0f), Offset(x - 40.dp.toPx(), size.height), 1.dp.toPx())
+            }
+        }
         BannerMark(artwork, Modifier.align(Alignment.CenterEnd).padding(end = 22.dp).size(68.dp))
         Column(Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(start = 20.dp, end = 100.dp)) {
             Text(artwork.caption, color = Color(0xFFFFD49B), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
@@ -69,9 +81,9 @@ internal fun ScreenBanner(title: String, artwork: Artwork) {
 }
 
 @Composable
-private fun BannerMark(artwork: Artwork, modifier: Modifier = Modifier) {
+internal fun BannerMark(artwork: Artwork, modifier: Modifier = Modifier, tint: Color = Color(0xFFFFD49B)) {
     Canvas(modifier) {
-        val color = Color(0xFFFFD49B).copy(alpha = 0.75f)
+        val color = tint
         val stroke = 2.5.dp.toPx()
         val w = size.width
         val h = size.height
@@ -79,6 +91,22 @@ private fun BannerMark(artwork: Artwork, modifier: Modifier = Modifier) {
             drawLine(color, Offset(x1 * w, y1 * h), Offset(x2 * w, y2 * h), stroke)
         }
         when (artwork) {
+            Artwork.INDUSTRY -> {
+                repeat(3) { index ->
+                    val left = .14f + index * .26f
+                    val top = .5f - index * .14f
+                    drawRoundRect(color, Offset(left * w, top * h), Size(.2f * w, (.85f - top) * h),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()), style = Stroke(stroke))
+                }
+                line(.1f, .9f, .9f, .9f)
+            }
+            Artwork.LINEAGE -> {
+                drawCircle(color, .13f * w, Offset(.5f * w, .22f * h), style = Stroke(stroke))
+                line(.5f, .35f, .5f, .55f); line(.25f, .55f, .75f, .55f)
+                line(.25f, .55f, .25f, .68f); line(.75f, .55f, .75f, .68f)
+                drawCircle(color, .12f * w, Offset(.25f * w, .8f * h), style = Stroke(stroke))
+                drawCircle(color, .12f * w, Offset(.75f * w, .8f * h), style = Stroke(stroke))
+            }
             Artwork.WAREHOUSE -> {
                 line(.1f, .4f, .5f, .12f); line(.5f, .12f, .9f, .4f)
                 line(.2f, .34f, .2f, .87f); line(.8f, .34f, .8f, .87f)

@@ -69,8 +69,8 @@ private fun Screen.artwork(): Artwork = when (this) {
     Screen.BATCHES -> Artwork.BATCH
     Screen.MARKETING -> Artwork.MARKETING
     Screen.COMPETITIONS -> Artwork.COMPETITION
-    Screen.INDUSTRY -> Artwork.FINANCIALS
-    Screen.LINEAGES -> Artwork.BATCH
+    Screen.INDUSTRY -> Artwork.INDUSTRY
+    Screen.LINEAGES -> Artwork.LINEAGE
     Screen.EVENTS -> Artwork.EVENTS
     Screen.FINANCIALS -> Artwork.FINANCIALS
     Screen.OPTIONS -> Artwork.SETTINGS
@@ -375,7 +375,7 @@ private fun DashboardScreen(
 ) {
     var confirmBuyout by remember { mutableStateOf(false) }
     Box(contentAlignment = Alignment.BottomStart) {
-        DistilleryArtwork(height = 180.dp)
+        DistilleryArtwork(height = 120.dp)
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 "DISTILLERY JOURNAL",
@@ -404,15 +404,16 @@ private fun DashboardScreen(
     }
     val player = standings.first { it.game.id == game.id }
     val share = if (standings.sumOf { it.sales } > 0) 100 * player.sales / standings.sumOf { it.sales } else 0.0
-    InfoCard("Rank ${standings.indexOf(player) + 1} of ${standings.size}",
-        "Net worth ${money(player.netWorth)} · trailing four-quarter operating cash flow ${money(player.profit)} · sales share ${"%.1f".format(share)}% · reputation ${player.reputation}/100")
+    HelpSummary("Rank ${standings.indexOf(player) + 1} / ${standings.size}", "Net worth ${money(player.netWorth)}",
+        "Rank compares cash, conservatively valued assets and brands, less maintenance and debt. Four-quarter operating cash flow: ${money(player.profit)}. Sales share: ${"%.1f".format(share)}%. Reputation: ${player.reputation}/100.")
     Text("YOUR DISTILLERY", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         NavigationTile("Warehouses", "Store and age barrels", onWarehouses, Modifier.weight(1f))
         NavigationTile("Batches", "Craft and bottle spirits", onBatches, Modifier.weight(1f))
     }
     ActionButton("Advance to Next Quarter  →", onNextTurn)
-    Text("Next quarter: operating costs ${money(storageCost)}; sales may offset costs. Risks can change this forecast.")
+    HelpSummary("Next quarter", "Operating costs ${money(storageCost)}",
+        "Advancing acts immediately. Batches age three months, then bottled inventory sells into a limited market. Sales may offset operating costs; distribution costs ${money(DISTRIBUTION_COST_PER_CASE)} per case. Risks can change the forecast.")
     if (business.negativeQuarters > 0) Text(
         "${business.negativeQuarters} consecutive negative quarters. Three ends the game; loans are available in Financials.",
         color = MaterialTheme.colorScheme.error,
@@ -447,7 +448,6 @@ private fun DashboardScreen(
     if (business.demandQuarters > 0) InfoCard("Changing tastes", "${business.demandType} demand is down 20% for ${business.demandQuarters} more quarters.")
     if (business.costQuarters > 0) InfoCard("Supply shock", "Production costs are up 20% for ${business.costQuarters} more quarters.")
     if (business.weatherQuarters > 0) InfoCard("Weather disruption", "Barrel storage is up 20% for ${business.weatherQuarters} more quarters.")
-    Text("Next quarter: batches age 3 months; operating costs ${money(storageCost)}. Sales incur ${money(DISTRIBUTION_COST_PER_CASE)} per case in distribution. Occasional risks can change this forecast. Advances immediately.")
     if (game.cash < storageCost) {
         Text("Operating costs exceed your cash. Bottled sales may offset them; otherwise you will be in debt.", color = MaterialTheme.colorScheme.error)
     }
@@ -464,8 +464,8 @@ private fun WarehouseScreen(
     var capacity by remember { mutableStateOf(50) }
     var expanded by remember { mutableStateOf(false) }
 
-    InfoCard("Protect your stock", "Condition falls 2 points per quarter. Below 40 increases fire and structural risk; at 20 or below new batches are blocked. Safety upgrades reduce those risks and fire losses. Insurance pays 75% of emergency work and conservatively valued lost stock; premiums are quarterly.")
-    InfoCard("Occasional setbacks", "Annual game-tuning baselines: casks 15%, weather 10%, tastes 12%, supply 10%, structural damage 1%, fire 0.5%. Protection and eligibility reduce actual frequency, with two quiet quarters after an incident. These are not real-world forecasts.")
+    HelpSummary("Warehouse protection", "Maintain, upgrade, insure.",
+        "Condition falls 2 points per quarter. Below 40 increases fire and structural risk; at 20 or below new batches are blocked. Safety upgrades reduce those risks and fire losses. Insurance pays 75% of combined emergency work and conservatively valued lost stock; premiums are quarterly.\n\nAnnual game-tuning baselines: casks 15%, weather 10%, tastes 12%, supply 10%, structural damage 1%, fire 0.5%. Eligibility and protection reduce actual frequency, with two quiet quarters after an incident. These are not real-world forecasts.")
     OutlinedTextField(name, { name = it }, label = { Text("Warehouse name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
     Box {
         OutlinedButton(onClick = { expanded = true }) { Text("Capacity: $capacity barrels") }
@@ -490,6 +490,9 @@ private fun WarehouseScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(it.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("${it.barrelsStored} / ${it.capacity} barrels · condition ${it.condition}/100")
+                LinearProgressIndicator(progress = { it.barrelsStored.toFloat() / it.capacity }, modifier = Modifier.fillMaxWidth())
+                if (it.condition <= 20) Text("Repair required: production blocked", color = MaterialTheme.colorScheme.error)
+                else if (it.condition < 40) Text("Low condition: increased risk", color = MaterialTheme.colorScheme.error)
                 OutlinedButton(onClick = { onProtect(it, "Repair") }, enabled = it.condition < 100 && cash >= maintenanceCost(it.capacity)) {
                     Text("Repair: ${money(maintenanceCost(it.capacity))}")
                 }
@@ -523,8 +526,10 @@ private fun BatchScreen(
     var dialog by remember { mutableStateOf(false) }
     var releasing by remember { mutableStateOf<Batch?>(null) }
     var confirmingFunding by remember { mutableStateOf(false) }
-    InfoCard("The art of maturation", "Choose grain quality and cask style, then balance aging against ${money(GameDatabase.BARREL_COST)} per barrel each quarter. Fresh oak adds up to 30 quality points; refill adds up to 45, but takes longer. Bottling frees storage; cash arrives as cases sell.")
-    InfoCard("Market outlook", "Next quarter's strongest market: ${spiritTypes[quarter % 4]}. Higher prices slow sales; releases of the same spirit share a limited market.")
+    HelpSummary("Maturation", "Age for quality. Bottle for cash.",
+        "Choose grain quality and cask style, then balance aging against ${money(GameDatabase.BARREL_COST)} per barrel each quarter. Fresh oak adds up to 30 quality points; refill adds up to 45, but takes longer. Bottling frees storage and freezes quality; cash arrives as cases sell.")
+    HelpSummary("Market outlook", "${spiritTypes[quarter % 4]} leads next quarter.",
+        "Higher prices slow sales. Releases of the same spirit share a limited market, oldest first. Forecast demand is not guaranteed sales.")
     if (campaignActive) InfoCard("Campaign scheduled", "Next-quarter demand forecasts include your marketing boost.")
     Text("Available cash: ${money(cash)}", fontWeight = FontWeight.Bold)
     if (warehouses.isEmpty()) {
@@ -557,11 +562,8 @@ private fun BatchScreen(
                     progress = { it.quality / 100f },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    "Starting ${breakdown.base} + maturation ${breakdown.maturation} − oak ${breakdown.oakPenalty} (limited to 1–100).",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(it.cask.label)
+                HelpSummary("Quality breakdown", "${it.ageMonths} / $peak months to peak",
+                    "Starting ${breakdown.base} + maturation ${breakdown.maturation} - oak ${breakdown.oakPenalty}, limited to 1-100.\n${it.cask.label}\nNext quarter: ${spiritQuality(it.baseQuality, it.ageMonths + 3, it.type, it.cask)}/100.\nStorage: ${money(it.barrels * GameDatabase.BARREL_COST)} per quarter.")
                 Text(
                     if (it.ageMonths < peak) {
                         "Peak in ${peak - it.ageMonths} months ($peak months total)."
@@ -571,8 +573,6 @@ private fun BatchScreen(
                         "Past peak by ${it.ageMonths - peak} months. The oak penalty rises by 1 point each quarter."
                     },
                 )
-                Text("Quality next quarter: ${spiritQuality(it.baseQuality, it.ageMonths + 3, it.type, it.cask)}/100.")
-                Text("Storage next quarter: ${money(it.barrels * GameDatabase.BARREL_COST)}")
                 Text("Remaining spirit: ${"%.1f".format(100 * remainingSpirit(it.ageMonths, it.type, it.yieldFactor))}% · ${maturedYield(it.barrels, 100, it.ageMonths, it.type, it.yieldFactor)} cases at 100 proof")
                 recipes.firstOrNull { recipe -> recipe.id == it.recipeId }?.let { recipe ->
                     Text("Lineage: ${recipe.name}, edition ${it.edition}. Target ${recipe.targetAge} months, ${recipe.proof} proof.")
@@ -667,9 +667,11 @@ private fun NewBatchDialog(
                 ChoiceMenu("Production: ${grade.label}", ProductionGrade.entries.map { "${it.label}: ${money(it.cost)}/barrel" }) {
                     grade = ProductionGrade.entries[it]
                 }
-                Text("Starting quality: ${grade.quality - 5}–${grade.quality + 5}/100. Careful cuts cost more but improve quality. Each batch varies.")
+                HelpSummary("Production quality", "${grade.quality - 5}-${grade.quality + 5}/100",
+                    "Careful cuts cost more but improve starting quality. Every new batch has fresh quality variation, including lineage editions.")
                 ChoiceMenu(cask.label, Cask.entries.map { it.label }) { cask = Cask.entries[it] }
-                Text("Peak maturation: ${peakMonths(type, cask)} months. ${if (cask == Cask.REFILL) "+45" else "+30"} quality points at peak. Afterward, oak removes 1 point per quarter.")
+                HelpSummary("Cask maturation", "Peak ${peakMonths(type, cask)} months",
+                    "${if (cask == Cask.REFILL) "+45" else "+30"} quality points at peak. Afterward, oak removes 1 point per quarter. Remaining volume also declines while aging.")
                 Column {
                     Box {
                         OutlinedButton(onClick = { choosingType = true }) { Text("Type: $type") }
@@ -754,19 +756,20 @@ private fun BottleDialog(
                 ChoiceMenu("Bottling proof: $proof", listOf("80 proof", "100 proof", "120 proof")) {
                     proof = listOf(80, 100, 120)[it]
                 }
-                Text("Higher proof yields fewer cases. Young spirit below 12 months loses 12 quality points at 120 proof.")
+                HelpSummary("Proof", "$proof proof · $inventory cases",
+                    "Higher proof yields fewer twelve-bottle cases. Spirit below 12 months loses 12 quality points at 120 proof. Bottling removes the batch from storage and freezes quality.")
                 Text("Quality: $quality/100 · $inventory twelve-bottle cases")
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Switch(checked = special, onCheckedChange = { special = it }, enabled = eligible && cash >= specialCost)
                     Text("Special release")
                 }
-                Text("Requires $SPECIAL_RELEASE_MIN_MONTHS months and $SPECIAL_RELEASE_MIN_QUALITY quality. Costs ${money(specialCost)}; raises suggested price by 25% and demand by 25% at the same price tier.")
+                HelpSummary("Special release", "${money(specialCost)} · ${if (eligible) "eligible" else "not yet eligible"}",
+                    "Requires $SPECIAL_RELEASE_MIN_MONTHS months and $SPECIAL_RELEASE_MIN_QUALITY quality. Raises suggested price and equivalent-tier demand by 25%. The fee is paid immediately.")
                 if (eligible && cash < specialCost) Text("Not enough cash for a special release.", color = MaterialTheme.colorScheme.error)
                 PriceChoices(price, suggested) { priceTier = it }
                 Text("Potential gross if sold out: ${money(inventory * price)}. Not paid upfront.")
                 val demand = quarterlyDemand(quality, proof, price, marketFactor(batch.type, quarter % 4 + 1) * business.demandFactor(batch.type), special, campaignActive)
                 Text("Next-quarter demand: up to ${minOf(inventory, demand)} cases before shared market limits. Lower prices sell faster.")
-                Text("Bottling removes this batch from storage and freezes its quality.")
             }
         },
         confirmButton = { TextButton(onClick = { onBottle(proof, price, special) }, enabled = inventory > 0) { Text("Bottle") } },
@@ -778,7 +781,8 @@ private fun BottleDialog(
 private fun MarketingScreen(game: Game, releases: List<BottledRelease>, onStart: () -> Unit) {
     var confirming by remember { mutableStateOf(false) }
     val inventory = releases.sumOf { it.inventory.toLong() }
-    InfoCard("Next-quarter campaign", "For ${money(CAMPAIGN_COST)}, increase next quarter's demand and each spirit's shared market limit by 50%. The campaign ends after that quarter; sales are not guaranteed.")
+    HelpSummary("Campaign", "${money(CAMPAIGN_COST)} · one quarter",
+        "Increase next quarter's demand and your market limit by 50%. The campaign ends after that quarter; the world's shared limit still applies and sales are not guaranteed.")
     InfoCard("Your market", "$inventory cases available · ${money(game.cash)} cash. Releases of the same spirit share the market, oldest first.")
     when {
         game.campaignActive -> InfoCard("Campaign scheduled", "Your next quarter's sales forecast includes the boost.")
@@ -803,10 +807,8 @@ private fun CompetitionScreen(game: Game, releases: List<BottledRelease>, onEnte
     var result by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val available = releases.filter { it.inventory > 0 }
     val turn = competitionTurn(game.year, game.quarter)
-    InfoCard(
-        "Distillers' competition",
-        "Enter a bottled release once per quarter for ${money(COMPETITION_ENTRY_COST)}. Higher quality improves its chance of winning. Winners gain 50% demand next quarter, alongside marketing; shared market limits still apply. The fee is paid even if you lose.",
-    )
+    HelpSummary("Competition rules", "${money(COMPETITION_ENTRY_COST)} per entry",
+        "Enter a bottled release once per quarter. Higher quality improves its chance of winning. Winners gain 50% demand next quarter alongside marketing; shared market limits still apply. The fee is paid even if you lose.")
     Text("Available cash: ${money(game.cash)}", fontWeight = FontWeight.Bold)
     if (available.isEmpty()) InfoCard("No bottled inventory", "Bottle a batch to enter a competition.")
     available.forEach { release ->
@@ -855,7 +857,8 @@ private fun EventScreen(events: List<GameEvent>) {
 
 @Composable
 private fun FinancialScreen(entries: List<LedgerEntry>, debt: Double, cash: Double, onRepay: () -> Unit, onLoan: (Double) -> Unit) {
-    InfoCard("Bank credit", "Borrow up to ${money(LOAN_LIMIT)} total, including emergency funding. Interest is 1% per quarter; repay the full balance when affordable.")
+    HelpSummary("Bank credit", "${money(LOAN_LIMIT - debt)} available",
+        "Borrow up to ${money(LOAN_LIMIT)} total, including emergency funding. Interest is 1% per quarter. Debt reduces net worth; repay the full balance when affordable. Three consecutive negative quarter-end balances end the game.")
     listOf(50_000.0, 100_000.0, 250_000.0).forEach { amount ->
         OutlinedButton(onClick = { onLoan(amount) }, enabled = debt + amount <= LOAN_LIMIT) { Text("Borrow ${money(amount)}") }
     }
@@ -939,8 +942,19 @@ private fun NavigationTile(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val artwork = when (title) {
+                "Warehouses" -> Artwork.WAREHOUSE
+                "Batches" -> Artwork.BATCH
+                "Events" -> Artwork.EVENTS
+                "Financials" -> Artwork.FINANCIALS
+                "Marketing" -> Artwork.MARKETING
+                "Competitions" -> Artwork.COMPETITION
+                "Industry" -> Artwork.INDUSTRY
+                else -> Artwork.LINEAGE
+            }
+            BannerMark(artwork, Modifier.width(32.dp).height(32.dp), MaterialTheme.colorScheme.primary)
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (title == "Marketing" && detail == "Campaign scheduled") Text("Scheduled", style = MaterialTheme.typography.labelSmall)
         }
     }
 }
