@@ -45,6 +45,23 @@ These are deliberately playable probabilities, not actuarial estimates. Industry
 
 **Industry standings** compares your distillery with eight persistent fictional rivals, including startups and major spirits groups with larger inventories, capital, and market reach. Rivals produce, age, bottle, sell, pay operating costs, and face risks using the same rules. All companies share a limited seasonal market; turn order rotates, and releases within a company sell oldest-first. Awards and advertising cannot bypass the world's market limit.
 
+New worlds use original fictional businesses and release names, not misspellings of real brands. These names are not trademark-cleared, and no affiliation with a real producer is implied.
+
+| Business | Strategy | Flagship portfolio |
+| --- | --- | --- |
+| Alder Vale Distilling | Regional bourbon independent | Valley Table, Orchard Cask |
+| Stone Lantern House | Long-aged premium scotch | Lantern Twelve, Quiet Ember |
+| Meridian Cooperage Spirits | Value-priced contract-style rye producer | Foundry Rye, Merchant Cut |
+| Cairn Hollow Distillery | Regional whiskey independent | Hollow House, Cairn Reserve |
+| Sparrow Kiln Spirits | Small experimental rye startup | First Flight, Kiln Experiment |
+| Juniper Forge Distilling | Small premium bourbon startup | Forge Nocturne, Small Hours |
+| Prairie Crown Spirits Group | Mass-market bourbon group | Prairie Gold, Crownhouse Blend |
+| Northstar Cellars Group | Large premium heritage group | Constellation Reserve, Winter Archive |
+
+Each business has its own production grade, batch size, cask, target age, proof, pricing tier, and cash reserve policy. Rivals reproduce their flagship lineages, including acquired recipes, rather than continually creating anonymous quarterly releases. Heritage houses can bottle mature stock as special releases. Contract-style production currently means volume rye and value pricing; supplier contracts are not implemented.
+
+Major groups occasionally acquire successful brands or distressed smaller rivals, provided they can pay the full asset price and retain eight quarters of combined operating costs. The consolidation opportunity has an 8% annual game-tuning baseline, converted to quarters; eligibility makes actual acquisitions less frequent. Player takeovers remain optional. Acquired stock, recipes, and market reach move to the actual buyer, including when that buyer is acquired later. Events announce rival deals, and standings expose strategy and portfolio. Existing saves retain company names, inventory, and financial history; legacy rivals receive matching strategies without replacing their stock.
+
 Rank is based on cash plus conservatively valued buildings, inventory, and established brands, less maintenance liability and funding debt. The screen also shows trailing four-quarter operating cash flow (not accounting profit), sales share, and average bottled quality as reputation. Years tracked begin at game creation, or at this update for older saves.
 
 Inspect a rival's price, stock ages and quality, warehouse condition, maintenance liability, and operating costs before acquiring its operating assets. The price includes a premium over conservatively valued assets, positive operating cash flow, and established lineage demand. Warehouses, batches, bottled releases, and recipes transfer without resetting ages, quality, condition, earned revenue, or lineage popularity. Seller cash, debt, and financial history do not transfer. Each acquisition retains its market allotment, but the combined world market remains limited.

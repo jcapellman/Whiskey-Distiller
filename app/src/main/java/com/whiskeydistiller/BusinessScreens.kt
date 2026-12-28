@@ -40,6 +40,14 @@ internal fun IndustryScreen(
                 Text("${index + 1}. ${company.game.distilleryName}${if (company.game.id == game.id) " (You)" else ""}",
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("Net worth ${money(company.netWorth)} · cash ${money(company.game.cash)}")
+                if (company.game.parentId != null) {
+                    val profile = rivalProfiles.firstOrNull { it.key == company.game.rivalProfile }
+                    profile?.let {
+                        Text("${it.strategy.label}: ${it.strategy.description}")
+                        Text("House style: ${it.type} · ${it.grade.label} · ${it.proof} proof · ${it.tier.label} pricing")
+                    }
+                    Text("Portfolio: ${company.portfolio.joinToString { it.name }}")
+                }
                 if (company.debt > 0) Text("Funding debt ${money(company.debt)} (deducted from net worth)")
                 Text("Four-quarter operating cash flow ${money(company.profit)} · sales ${money(company.sales)}")
                 Text("Sales share ${"%.1f".format(if (totalSales > 0) 100 * company.sales / totalSales else 0.0)}% · reputation ${company.reputation}/100")
@@ -59,7 +67,10 @@ internal fun IndustryScreen(
                     Text("Transfers warehouses, aging batches, bottled inventory, recipes, and the seller's market reach. Seller cash, debt and history do not transfer. No automatic repairs or fresh stock.")
                     Text("${company.barrels} aging barrels · ${company.cases} bottled cases")
                     Text("Next-quarter operating cost ${money(company.storageCost)} · maintenance liability ${money(company.maintenanceLiability)}")
-                    Text("Included lineage value ${money(company.brandValue)} · market reach ${company.game.marketSize}")
+                    Text("Included lineage value ${money(company.brandValue)} · market reach ${company.marketReach}")
+                    company.portfolio.forEach {
+                        Text("${it.name}: ${it.type}, target ${it.targetAge} months, ${it.proof} proof, brand demand ${"%.1f".format(it.popularity)}.")
+                    }
                     warehouses.getValue(company.game.id).forEach {
                         Text("${it.name}: ${it.capacity} capacity, condition ${it.condition}/100, ${if (it.insured) "insured" else "uninsured"}.")
                     }

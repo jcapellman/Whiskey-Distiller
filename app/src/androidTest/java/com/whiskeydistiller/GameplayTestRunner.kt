@@ -39,6 +39,8 @@ class GameplayTestRunner : Instrumentation() {
             checkGrowthAndSolvency()
             checkLineagePopularity()
             checkVersionSixMigration()
+            checkRivalPortfolios()
+            checkVersionSevenMigration()
             val gameId = db.createGame("Test distillery", "Tester")
             val otherGameId = db.createGame("Other", "Tester")
             db.addWarehouse(gameId, "Warehouse", 100)
@@ -125,6 +127,90 @@ class GameplayTestRunner : Instrumentation() {
         check(db.game(gameId)!!.cash == 233_940.0)
     }
 
+    private fun checkRivalPortfolios() {
+        val name = "rival-portfolios-${UUID.randomUUID()}.db"
+        try {
+            GameDatabase(targetContext, name, businessRandom = calmBusiness).use { db ->
+                val id = db.createGame("Portfolio test", "Tester")
+                val rivals = db.standings(id).filter { it.game.id != id }
+                check(rivals.map { it.game.rivalProfile }.toSet().size == 8)
+                rivals.forEach { rival ->
+                    val profile = rivalProfiles.first { it.key == rival.game.rivalProfile }
+                    val flagship = db.releases(rival.game.id).single()
+                    check(flagship.name in profile.flagships && flagship.type == profile.type)
+                    check(flagship.proof == profile.proof)
+                    check(flagship.price == tierPrice(suggestedPrice(flagship.quality, flagship.proof, flagship.special), profile.tier))
+                }
+                val craft = rivals.first { it.game.rivalProfile == "craft" }
+                val group = rivals.first { it.game.rivalProfile == "mass-market" }
+                val otherGroup = rivals.first { it.game.rivalProfile == "heritage-group" }
+                val flagship = db.releases(craft.game.id).single()
+                val originalAge = db.batches(craft.game.id).associate { it.id to it.ageMonths }
+                val playerReach = db.marketReach(id)
+                val totalReach = db.standings(id).sumOf { it.marketReach }
+                db.acquireRival(group.game.id, craft.game.id)
+                check(db.marketReach(id) == playerReach)
+                check(db.marketReach(group.game.id) == group.game.marketSize + craft.game.marketSize)
+                check(db.standings(id).sumOf { it.marketReach } == totalReach)
+                check(db.releases(group.game.id).any { it.id == flagship.id })
+                check(db.batches(group.game.id).filter { it.id in originalAge }.all { it.ageMonths == originalAge.getValue(it.id) })
+                check(db.events(id).any { it.description.contains("acquired ${craft.game.distilleryName}") })
+                check(runCatching { db.acquireRival(group.game.id, id) }.isFailure)
+                check(runCatching { db.acquireRival(otherGroup.game.id, craft.game.id) }.isFailure)
+                db.writableDatabase.execSQL("UPDATE games SET cash = 100000000 WHERE id = ?", arrayOf(id))
+                db.acquireRival(id, group.game.id)
+                check(db.marketReach(id) == 1 + group.game.marketSize + craft.game.marketSize)
+                check(db.standings(id).sumOf { it.marketReach } == totalReach)
+                repeat(8) { db.nextTurn(id) }
+                check(db.recipes(otherGroup.game.id).any { it.nextEdition > 2 })
+                GameDatabase(targetContext, name).use { reopened ->
+                    check(reopened.marketReach(id) == 1 + group.game.marketSize + craft.game.marketSize)
+                    check(reopened.game(otherGroup.game.id)!!.rivalProfile == otherGroup.game.rivalProfile)
+                }
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+        val acquisitionRandom = object : Random() {
+            private var draws = 0
+            override fun nextBits(bitCount: Int): Int = 0
+            override fun nextDouble(): Double = if (++draws == 10) 0.0 else 0.999999
+        }
+        try {
+            GameDatabase(targetContext, name, businessRandom = acquisitionRandom).use { db ->
+                val id = db.createGame("Consolidation", "Tester")
+                val totalReach = db.standings(id).sumOf { it.marketReach }
+                db.nextTurn(id)
+                check(db.standings(id).size == 8)
+                check(db.standings(id).sumOf { it.marketReach } == totalReach)
+                check(db.marketReach(id) == 1)
+                check(db.events(id).any { it.description.contains("acquired") })
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
+    private fun checkVersionSevenMigration() {
+        val name = "version-seven-${UUID.randomUUID()}.db"
+        try {
+            VersionSevenDatabase(targetContext, name).use { old ->
+                old.writableDatabase.execSQL("INSERT INTO games (id, distillery_name, player_name, year, quarter, cash, world_expanded) VALUES (1, 'Player', 'Tester', 2020, 1, 12345, 1)")
+                old.writableDatabase.execSQL("INSERT INTO games (id, distillery_name, player_name, year, quarter, cash, parent_id, acquired, market_size) VALUES (2, 'Continental Spirits', 'Rival', 2020, 1, 1000000, 1, 0, 4)")
+                old.writableDatabase.execSQL("INSERT INTO games (id, distillery_name, player_name, year, quarter, cash, parent_id, acquired) VALUES (3, 'Little Fork', 'Rival', 2020, 1, 30000, 1, 1)")
+            }
+            GameDatabase(targetContext, name).use { db ->
+                check(db.game(1)!!.cash == 12_345.0)
+                check(db.game(2)!!.distilleryName == "Continental Spirits" && db.game(2)!!.rivalProfile == "mass-market")
+                check(db.game(3)!!.rivalProfile == "craft")
+                check(db.marketReach(1) == 2 && db.marketReach(2) == 4)
+                check(db.standings(1).size == 2)
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
     private fun checkGrowthAndSolvency() {
         val name = "growth-test-${UUID.randomUUID()}.db"
         try {
@@ -132,7 +218,7 @@ class GameplayTestRunner : Instrumentation() {
                 val id = db.createGame("Growth", "Tester")
                 check(db.game(id)!!.cash == 250_000.0)
                 val competitors = db.standings(id).filter { it.game.id != id }
-                check(competitors.size == 8 && competitors.count { it.game.marketSize > 1 } == 2)
+                check(competitors.size == 8 && competitors.count { it.game.marketSize >= 4 } == 2)
                 val initialWorth = db.standings(id).first { it.game.id == id }.netWorth
                 db.takeLoan(id, 100_000.0)
                 check(db.businessState(id).debt == 100_000.0)
@@ -146,13 +232,13 @@ class GameplayTestRunner : Instrumentation() {
                 val giant = competitors.maxBy { it.game.marketSize }
                 val rivalRelease = db.releases(giant.game.id).single()
                 val quoteBefore = db.standings(id).first { it.game.id == giant.game.id }.acquisitionPrice
-                db.writableDatabase.execSQL("UPDATE releases SET peak_popularity = 70 WHERE id = ?", arrayOf(rivalRelease.id))
+                db.writableDatabase.execSQL("UPDATE releases SET peak_popularity = 200 WHERE id = ?", arrayOf(rivalRelease.id))
                 val quoteAfter = db.standings(id).first { it.game.id == giant.game.id }
                 check(quoteAfter.brandValue > 0 && quoteAfter.acquisitionPrice > quoteBefore)
                 db.writableDatabase.execSQL("UPDATE games SET cash = 100000000 WHERE id = ?", arrayOf(id))
                 db.acquireRival(id, giant.game.id)
                 check(db.marketReach(id) == 1 + giant.game.marketSize)
-                check(db.recipes(id).any { it.id == rivalRelease.recipeId && it.popularity == 70.0 })
+                check(db.recipes(id).any { it.id == rivalRelease.recipeId && it.popularity == 200.0 })
 
                 db.writableDatabase.execSQL("UPDATE games SET cash = -1 WHERE id = ?", arrayOf(id))
                 val offer = checkNotNull(db.buyoutOffer(id))
@@ -706,7 +792,21 @@ private class VersionSixDatabase(private val context: Context, private val datab
         db.execSQL("""CREATE TABLE recipes (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INTEGER NOT NULL, name TEXT NOT NULL,
             type TEXT NOT NULL, grade TEXT NOT NULL, cask TEXT NOT NULL, target_age INTEGER NOT NULL,
             proof INTEGER NOT NULL, next_edition INTEGER NOT NULL DEFAULT 2)""")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 }
 
-override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+private class VersionSevenDatabase(private val context: Context, private val databaseName: String) : SQLiteOpenHelper(context, databaseName, null, 7) {
+    override fun onCreate(db: SQLiteDatabase) {
+        VersionSixDatabase(context, databaseName).onCreate(db)
+        db.execSQL("ALTER TABLE games ADD COLUMN market_size INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE games ADD COLUMN world_expanded INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE business ADD COLUMN negative_quarters INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE business ADD COLUMN outcome TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE releases ADD COLUMN peak_popularity REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE releases ADD COLUMN inherited_popularity REAL NOT NULL DEFAULT 0")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 }

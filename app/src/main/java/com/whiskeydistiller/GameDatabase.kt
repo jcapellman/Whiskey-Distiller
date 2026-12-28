@@ -18,6 +18,7 @@ data class Game(
     val acquired: Boolean = false,
     val startedTurn: Long = 0,
     val marketSize: Int = 1,
+    val rivalProfile: String = "",
 )
 
 data class Warehouse(
@@ -56,7 +57,7 @@ class GameDatabase(
     databaseName: String = "whiskey-distiller.db",
     private val competitionRandom: Random = Random.Default,
     private val businessRandom: Random = Random.Default,
-) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 7) {
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 8) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -112,6 +113,7 @@ class GameDatabase(
         createReleases(db)
         createBusiness(db)
         expandBusiness(db)
+        createRivalProfiles(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -160,6 +162,18 @@ class GameDatabase(
                 FROM games""")
         }
         if (oldVersion < 7) expandBusiness(db)
+        if (oldVersion < 8) createRivalProfiles(db)
+    }
+
+    private fun createRivalProfiles(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE games ADD COLUMN rival_profile TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE games ADD COLUMN acquired_by INTEGER")
+        db.execSQL("UPDATE games SET acquired_by = parent_id WHERE acquired = 1")
+        rivalProfiles.forEach { profile ->
+            db.execSQL("UPDATE games SET rival_profile = ? WHERE parent_id IS NOT NULL AND distillery_name IN (?, ?)",
+                arrayOf<Any>(profile.key, profile.name, profile.legacyName))
+        }
+        db.execSQL("UPDATE games SET rival_profile = 'regional' WHERE parent_id IS NOT NULL AND rival_profile = ''")
     }
 
     private fun expandBusiness(db: SQLiteDatabase) {
@@ -717,7 +731,7 @@ class GameDatabase(
 
     fun marketReach(gameId: Long): Int = (game(gameId) ?: error("Saved game was not found.")).marketSize +
         readableDatabase.rawQuery(
-            "SELECT COALESCE(SUM(market_size), 0) FROM games WHERE parent_id = ? AND acquired = 1", arrayOf(gameId.toString()),
+            "SELECT COALESCE(SUM(market_size), 0) FROM games WHERE acquired_by = ?", arrayOf(gameId.toString()),
         ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) }
 
     private fun ensureWorld(gameId: Long) {
@@ -731,33 +745,34 @@ class GameDatabase(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val names = (if (exists) emptyList() else listOf("Copper Creek", "Highland Oak", "Riverbend Spirits", "Old Granite")) +
-                listOf("Little Fork", "New Hearth", "Continental Spirits", "Heritage Brands")
-            names.forEachIndexed { index, name ->
-                val large = name == "Continental Spirits" || name == "Heritage Brands"
-                val size = if (large) (if (name == "Continental Spirits") 4 else 6) else 1
+            val profiles = if (exists) rivalProfiles.drop(4) else rivalProfiles
+            profiles.forEach { profile ->
+                val name = profile.name
                 val id = db.insertOrThrow("games", null, ContentValues().apply {
                     put("distillery_name", name)
-                    put("player_name", "Independent rival")
+                    put("player_name", profile.strategy.label)
                     put("year", current.year)
                     put("quarter", current.quarter)
-                    put("cash", if (large) size * 2_000_000.0 else 250_000.0 + index * 75_000.0)
+                    put("cash", profile.capital)
                     put("parent_id", gameId)
                     put("started_turn", current.startedTurn)
-                    put("market_size", size)
+                    put("market_size", profile.reach)
+                    put("rival_profile", profile.key)
                 })
-                addWarehouse(id, "$name Rickhouse", if (large) 1_000 else 100)
+                addWarehouse(id, "$name Rickhouse", profile.capacity)
                 val warehouse = warehouses(id).single()
                 repeat(3) { batch ->
-                    addBatch(id, warehouse.id, "$name Reserve ${batch + 1}", if (large) size * 6 else 3, spiritTypes[index % spiritTypes.size], ProductionGrade.SELECT)
-                    val produced = batches(id).last()
-                    val age = listOf(12, 36, 60)[batch]
+                    val before = batches(id).map { it.id }.toSet()
+                    addBatch(id, warehouse.id, profile.flagships[batch % profile.flagships.size], profile.barrels,
+                        profile.type, profile.grade, profile.cask)
+                    val produced = batches(id).single { it.id !in before }
+                    val age = profile.age * (batch + 1) / 3
                     db.execSQL("UPDATE batches SET age_months = ? WHERE id = ?", arrayOf<Any>(age, produced.id))
                     val storage = age / 3 * produced.barrels * BARREL_COST
                     db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf<Any>(storage, id))
                 }
                 val oldest = batches(id).maxBy { it.ageMonths }
-                releaseBatch(id, oldest.id)
+                bottleRival(game(id) ?: error("Rival was not found."), oldest, profile)
             }
             db.execSQL("UPDATE games SET world_expanded = 1 WHERE id = ?", arrayOf(gameId))
             recordEvent(db, current, "Independent distilleries and major spirits groups compete in your market.")
@@ -800,10 +815,11 @@ class GameDatabase(
             val reputation = if (releases.isEmpty()) 0 else releases.map { it.quality }.average().toInt()
             val liability = warehouses.sumOf { maintenanceCost(it.capacity) * (100 - it.condition) / 100 }
             val debt = businessState(company.id).debt
-            val brandValue = recipes(company.id).sumOf { it.popularity * suggestedPrice(75, it.proof) * 2.0 }
+            val portfolio = recipes(company.id)
+            val brandValue = portfolio.sumOf { it.popularity * suggestedPrice(75, it.proof) * 2.0 }
             Standing(company, company.cash + assets + brandValue - liability - debt, profit, sales, reputation, assets,
                 roundedPrice(maxOf(10_000.0, assets * 1.25 + maxOf(0.0, profit) * 2 + brandValue)), stock.sumOf { it.barrels },
-                releases.sumOf { it.inventory.toLong() }, quarterlyOperatingCost(company.id), liability, debt, brandValue)
+                releases.sumOf { it.inventory.toLong() }, quarterlyOperatingCost(company.id), liability, debt, brandValue, portfolio, marketReach(company.id))
         }.sortedByDescending { it.netWorth }
     }
 
@@ -812,7 +828,9 @@ class GameDatabase(
         db.beginTransaction()
         try {
             val current = game(gameId) ?: error("Saved game was not found.")
-            val rival = standings(gameId).firstOrNull { it.game.id == rivalId && it.game.parentId == gameId }
+            val root = current.parentId ?: gameId
+            require(!current.acquired && businessState(root).outcome.isEmpty()) { "This company is no longer operating." }
+            val rival = standings(root).firstOrNull { it.game.id == rivalId && it.game.parentId == root && it.game.id != gameId }
                 ?: error("This rival is not available for acquisition.")
             require(current.cash >= rival.acquisitionPrice) { "Not enough cash to acquire this rival." }
             db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf<Any>(rival.acquisitionPrice, gameId))
@@ -822,8 +840,11 @@ class GameDatabase(
             }
             db.execSQL("UPDATE releases SET award_active = 0 WHERE game_id = ? AND last_competition_turn < ?",
                 arrayOf<Any>(gameId, competitionTurn(current.year, current.quarter)))
-            db.execSQL("UPDATE games SET acquired = 1 WHERE id = ?", arrayOf(rivalId))
+            db.execSQL("UPDATE games SET acquired_by = ? WHERE acquired_by = ?", arrayOf<Any>(gameId, rivalId))
+            db.execSQL("UPDATE games SET acquired = 1, acquired_by = ? WHERE id = ?", arrayOf<Any>(gameId, rivalId))
             recordTransaction(db, current, "Acquired ${rival.game.distilleryName} operating assets", -rival.acquisitionPrice)
+            if (current.parentId != null) recordEvent(db, game(root) ?: error("World was not found."),
+                "${current.distilleryName} acquired ${rival.game.distilleryName}'s portfolio and warehouses for ${money(rival.acquisitionPrice)}.")
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -935,6 +956,9 @@ class GameDatabase(
                 if (company.parentId != null) manageRival(game(company.id) ?: error("Rival was not found."))
                 advanceQuarter(company.id, shared)
             }
+            if (businessState(gameId).outcome.isEmpty() && businessRandom.nextDouble() < quarterlyChance(0.08)) {
+                consolidateRivals(gameId)
+            }
             db.setTransactionSuccessful()
             return game(gameId) ?: error("Saved game disappeared.")
         } finally {
@@ -942,19 +966,47 @@ class GameDatabase(
         }
     }
 
+    private fun profile(company: Game): RivalProfile =
+        rivalProfiles.firstOrNull { it.key == company.rivalProfile } ?: rivalProfiles.first()
+
+    private fun bottleRival(company: Game, batch: Batch, profile: RivalProfile) {
+        val proof = batch.recipeId?.let { id -> recipes(company.id).first { it.id == id }.proof } ?: profile.proof
+        val special = profile.strategy == RivalStrategy.HERITAGE &&
+            specialReleaseEligible(batch.ageMonths, bottledQuality(batch.quality, batch.ageMonths, proof)) &&
+            (game(company.id) ?: error("Rival was not found.")).cash >= batch.barrels * SPECIAL_RELEASE_COST_PER_BARREL
+        val price = tierPrice(suggestedPrice(bottledQuality(batch.quality, batch.ageMonths, proof), proof, special), profile.tier)
+        releaseBatch(company.id, batch.id, proof, price, special)
+    }
+
+    private fun consolidateRivals(root: Long) {
+        val companies = standings(root).filter { it.game.parentId == root }
+        val buyers = companies.filter { it.game.marketSize >= 4 }
+        val target = companies.filter { it.game.marketSize < 4 && (it.brandValue > 0 || it.game.cash < it.storageCost * 4) }
+            .sortedByDescending { it.brandValue }.firstOrNull { seller ->
+                buyers.any { it.game.cash >= seller.acquisitionPrice + (it.storageCost + seller.storageCost) * 8 }
+            } ?: return
+        val buyer = buyers.filter { it.game.cash >= target.acquisitionPrice + (it.storageCost + target.storageCost) * 8 }
+            .maxBy { it.game.cash }
+        acquireRival(buyer.game.id, target.game.id)
+    }
+
     private fun manageRival(company: Game) {
+        val profile = profile(company)
         val stock = batches(company.id)
-        stock.filter { it.ageMonths >= peakMonths(it.type, it.cask) ||
+        stock.filter { it.ageMonths >= (if (it.recipeId != null) recipes(company.id).first { recipe -> recipe.id == it.recipeId }.targetAge else profile.age) ||
             (company.cash < quarterlyOperatingCost(company.id) * 3 && it.ageMonths >= 12) }.forEach {
-            if (maturedYield(it.barrels, 100, it.ageMonths, it.type, it.yieldFactor) > 0) releaseBatch(company.id, it.id)
+            if (maturedYield(it.barrels, profile.proof, it.ageMonths, it.type, it.yieldFactor) > 0) bottleRival(company, it, profile)
             else if (maturedYield(it.barrels, 80, it.ageMonths, it.type, it.yieldFactor) == 0) retireBatch(company.id, it.id)
         }
-        val warehouse = warehouses(company.id).firstOrNull { it.capacity - it.barrelsStored >= 2 && it.condition > 20 }
+        val warehouse = warehouses(company.id).firstOrNull { it.capacity - it.barrelsStored >= profile.barrels && it.condition > 20 }
         val current = game(company.id) ?: error("Rival was not found.")
-        val cost = 2 * ProductionGrade.SELECT.cost * businessState(company.id).productionFactor
-        if (warehouse != null && current.cash >= cost + quarterlyOperatingCost(company.id) * 4 && batches(company.id).size < 12) {
-            val type = spiritTypes[(company.id % spiritTypes.size).toInt()]
-            addBatch(company.id, warehouse.id, "${company.distilleryName} Q${company.quarter} ${company.year}", 2, type, ProductionGrade.SELECT)
+        val recipe = recipes(company.id).minByOrNull { it.nextEdition }
+        val cost = profile.barrels * (recipe?.grade ?: profile.grade).cost * businessState(company.id).productionFactor
+        val reserve = if (profile.strategy == RivalStrategy.CRAFT) 4 else 8
+        if (warehouse != null && current.cash >= cost + quarterlyOperatingCost(company.id) * reserve && batches(company.id).size < 12) {
+            if (recipe != null) repeatRecipe(company.id, recipe.id, warehouse.id, profile.barrels)
+            else addBatch(company.id, warehouse.id, profile.flagships[company.quarter % profile.flagships.size],
+                profile.barrels, profile.type, profile.grade, profile.cask)
         }
         warehouses(company.id).filter { it.condition < 40 }.forEach {
             if ((game(company.id) ?: error("Rival was not found.")).cash >= maintenanceCost(it.capacity)) protectWarehouse(company.id, it.id, "Repair")
@@ -1078,6 +1130,7 @@ class GameDatabase(
         getInt(getColumnIndexOrThrow("acquired")) != 0,
         getLong(getColumnIndexOrThrow("started_turn")),
         getInt(getColumnIndexOrThrow("market_size")),
+        getString(getColumnIndexOrThrow("rival_profile")),
     )
 
     companion object {
