@@ -42,6 +42,8 @@ data class BottledRelease(
     val lastCompetitionTurn: Long,
     val recipeId: Long? = null,
     val edition: Int = 1,
+    val peakPopularity: Double = 0.0,
+    val inheritedPopularity: Double = 0.0,
 )
 
 fun competitionChance(quality: Int): Int {
@@ -112,13 +114,15 @@ fun quarterlyDemand(
     special: Boolean = false,
     campaign: Boolean = false,
     award: Boolean = false,
+    inheritedPopularity: Double = 0.0,
 ): Int {
     require(price.isFinite() && price in 100.0..10_000.0) { "Case price must be between $100 and $10,000." }
     val priceRatio = suggestedPrice(quality, proof, special) / price
     val specialFactor = if (special) 1.25 else 1.0
     val campaignFactor = if (campaign) 1.5 else 1.0
     val awardFactor = if (award) 1.5 else 1.0
-    return (3 * (4 + quality / 8.0) * market * priceRatio.pow(2) * specialFactor * campaignFactor * awardFactor)
+    return (maxOf(3 * (4 + quality / 8.0), inheritedPopularity) *
+        market * priceRatio.pow(2) * specialFactor * campaignFactor * awardFactor)
         .toInt().coerceIn(0, 450)
 }
 

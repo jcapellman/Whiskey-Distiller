@@ -36,28 +36,33 @@ class GameplayTestRunner : Instrumentation() {
             checkVersionFiveMigration()
             checkCompetitions()
             checkBusinessFeatures()
+            checkGrowthAndSolvency()
+            checkLineagePopularity()
+            checkVersionSixMigration()
+            checkRivalPortfolios()
+            checkVersionSevenMigration()
             val gameId = db.createGame("Test distillery", "Tester")
             val otherGameId = db.createGame("Other", "Tester")
             db.addWarehouse(gameId, "Warehouse", 100)
             val warehouseId = db.warehouses(gameId).single().id
             db.addBatch(gameId, warehouseId, "First", 2, "BOURBON")
-            check(db.game(gameId)!!.cash == 76_000.0)
+            check(db.game(gameId)!!.cash == 226_000.0)
             check(db.warehouses(gameId).single().barrelsStored == 2)
             val batchId = db.batches(gameId).single().id
             check(runCatching { db.releaseBatch(otherGameId, batchId) }.isFailure)
-            check(runCatching { db.addBatch(gameId, warehouseId, "Too expensive", 49, "RYE") }.isFailure)
-            check(db.game(gameId)!!.cash == 76_000.0 && db.batches(gameId).size == 1)
+            check(runCatching { db.addBatch(gameId, warehouseId, "Too expensive", 51, "RYE", ProductionGrade.RESERVE) }.isFailure)
+            check(db.game(gameId)!!.cash == 226_000.0 && db.batches(gameId).size == 1)
             check(runCatching { db.emergencyFunding(gameId) }.isFailure)
 
             db.nextTurn(gameId)
-            check(db.game(gameId)!!.cash == 75_500.0)
+            check(db.game(gameId)!!.cash == 225_500.0)
             check(db.batches(gameId).single().ageMonths == 3)
             val batch = db.batches(gameId).single()
             check(batch.baseQuality in 35..45 && batch.quality > batch.baseQuality)
             check(runCatching { db.releaseBatch(gameId, batchId, price = -1.0) }.isFailure)
             check(db.batches(gameId).size == 1 && db.releases(gameId).isEmpty())
             db.releaseBatch(gameId, batchId)
-            check(db.game(gameId)!!.cash == 75_500.0)
+            check(db.game(gameId)!!.cash == 225_500.0)
             check(db.batches(gameId).isEmpty())
             check(db.warehouses(gameId).single().barrelsStored == 0)
             check(db.ledger(gameId).map { it.amount } == listOf(-500.0, -4_000.0, -20_000.0))
@@ -73,7 +78,7 @@ class GameplayTestRunner : Instrumentation() {
             db.nextTurn(gameId)
             val sold = db.releases(gameId).single()
             check(sold.inventory in 1..30 && sold.revenue > 0 && sold.quality == release.quality)
-            check(db.game(gameId)!!.cash == 75_200.0 + sold.revenue - (31 - sold.inventory) * DISTRIBUTION_COST_PER_CASE)
+            check(db.game(gameId)!!.cash == 225_200.0 + sold.revenue - (31 - sold.inventory) * DISTRIBUTION_COST_PER_CASE)
             check(db.ledger(gameId).any { it.amount == sold.revenue && it.description.startsWith("Sold ") })
             check(db.ledger(gameId).first().date.startsWith("3-"))
 
@@ -116,12 +121,227 @@ class GameplayTestRunner : Instrumentation() {
         }
         db.nextTurn(gameId)
         check(db.releases(gameId).sumOf { 16 - it.inventory } == 72)
-        check(db.game(gameId)!!.cash == 82_530.0)
+        check(db.game(gameId)!!.cash == 232_530.0)
         db.nextTurn(gameId)
         check(db.releases(gameId).all { it.inventory == 0 })
-        check(db.game(gameId)!!.cash == 83_940.0)
+        check(db.game(gameId)!!.cash == 233_940.0)
     }
 
+    private fun checkRivalPortfolios() {
+        val name = "rival-portfolios-${UUID.randomUUID()}.db"
+        try {
+            GameDatabase(targetContext, name, businessRandom = calmBusiness).use { db ->
+                val id = db.createGame("Portfolio test", "Tester")
+                val rivals = db.standings(id).filter { it.game.id != id }
+                check(rivals.map { it.game.rivalProfile }.toSet().size == 8)
+                rivals.forEach { rival ->
+                    val profile = rivalProfiles.first { it.key == rival.game.rivalProfile }
+                    val flagship = db.releases(rival.game.id).single()
+                    check(flagship.name in profile.flagships && flagship.type == profile.type)
+                    check(flagship.proof == profile.proof)
+                    check(flagship.price == tierPrice(suggestedPrice(flagship.quality, flagship.proof, flagship.special), profile.tier))
+                }
+                val craft = rivals.first { it.game.rivalProfile == "craft" }
+                val group = rivals.first { it.game.rivalProfile == "mass-market" }
+                val otherGroup = rivals.first { it.game.rivalProfile == "heritage-group" }
+                val flagship = db.releases(craft.game.id).single()
+                val originalAge = db.batches(craft.game.id).associate { it.id to it.ageMonths }
+                val playerReach = db.marketReach(id)
+                val totalReach = db.standings(id).sumOf { it.marketReach }
+                db.acquireRival(group.game.id, craft.game.id)
+                check(db.marketReach(id) == playerReach)
+                check(db.marketReach(group.game.id) == group.game.marketSize + craft.game.marketSize)
+                check(db.standings(id).sumOf { it.marketReach } == totalReach)
+                check(db.releases(group.game.id).any { it.id == flagship.id })
+                check(db.batches(group.game.id).filter { it.id in originalAge }.all { it.ageMonths == originalAge.getValue(it.id) })
+                check(db.events(id).any { it.description.contains("acquired ${craft.game.distilleryName}") })
+                check(runCatching { db.acquireRival(group.game.id, id) }.isFailure)
+                check(runCatching { db.acquireRival(otherGroup.game.id, craft.game.id) }.isFailure)
+                db.writableDatabase.execSQL("UPDATE games SET cash = 100000000 WHERE id = ?", arrayOf(id))
+                db.acquireRival(id, group.game.id)
+                check(db.marketReach(id) == 1 + group.game.marketSize + craft.game.marketSize)
+                check(db.standings(id).sumOf { it.marketReach } == totalReach)
+                repeat(8) { db.nextTurn(id) }
+                check(db.recipes(otherGroup.game.id).any { it.nextEdition > 2 })
+                GameDatabase(targetContext, name).use { reopened ->
+                    check(reopened.marketReach(id) == 1 + group.game.marketSize + craft.game.marketSize)
+                    check(reopened.game(otherGroup.game.id)!!.rivalProfile == otherGroup.game.rivalProfile)
+                }
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+        val acquisitionRandom = object : Random() {
+            private var draws = 0
+            override fun nextBits(bitCount: Int): Int = 0
+            override fun nextDouble(): Double = if (++draws == 10) 0.0 else 0.999999
+        }
+        try {
+            GameDatabase(targetContext, name, businessRandom = acquisitionRandom).use { db ->
+                val id = db.createGame("Consolidation", "Tester")
+                val totalReach = db.standings(id).sumOf { it.marketReach }
+                db.nextTurn(id)
+                check(db.standings(id).size == 8)
+                check(db.standings(id).sumOf { it.marketReach } == totalReach)
+                check(db.marketReach(id) == 1)
+                check(db.events(id).any { it.description.contains("acquired") })
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
+    private fun checkVersionSevenMigration() {
+        val name = "version-seven-${UUID.randomUUID()}.db"
+        try {
+            VersionSevenDatabase(targetContext, name).use { old ->
+                old.writableDatabase.execSQL("INSERT INTO games (id, distillery_name, player_name, year, quarter, cash, world_expanded) VALUES (1, 'Player', 'Tester', 2020, 1, 12345, 1)")
+                old.writableDatabase.execSQL("INSERT INTO games (id, distillery_name, player_name, year, quarter, cash, parent_id, acquired, market_size) VALUES (2, 'Continental Spirits', 'Rival', 2020, 1, 1000000, 1, 0, 4)")
+                old.writableDatabase.execSQL("INSERT INTO games (id, distillery_name, player_name, year, quarter, cash, parent_id, acquired) VALUES (3, 'Little Fork', 'Rival', 2020, 1, 30000, 1, 1)")
+            }
+            GameDatabase(targetContext, name).use { db ->
+                check(db.game(1)!!.cash == 12_345.0)
+                check(db.game(2)!!.distilleryName == "Continental Spirits" && db.game(2)!!.rivalProfile == "mass-market")
+                check(db.game(3)!!.rivalProfile == "craft")
+                check(db.marketReach(1) == 2 && db.marketReach(2) == 4)
+                check(db.standings(1).size == 2)
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
+    private fun checkGrowthAndSolvency() {
+        val name = "growth-test-${UUID.randomUUID()}.db"
+        try {
+            GameDatabase(targetContext, name, businessRandom = calmBusiness).use { db ->
+                val id = db.createGame("Growth", "Tester")
+                check(db.game(id)!!.cash == 250_000.0)
+                val competitors = db.standings(id).filter { it.game.id != id }
+                check(competitors.size == 8 && competitors.count { it.game.marketSize >= 4 } == 2)
+                val initialWorth = db.standings(id).first { it.game.id == id }.netWorth
+                db.takeLoan(id, 100_000.0)
+                check(db.businessState(id).debt == 100_000.0)
+                check(db.standings(id).first { it.game.id == id }.netWorth == initialWorth)
+                check(db.standings(id).first { it.game.id == id }.profit == 0.0)
+                check(runCatching { db.takeLoan(id, 250_000.0) }.isFailure)
+                db.nextTurn(id)
+                check(db.game(id)!!.cash == 349_000.0)
+                db.repayFunding(id)
+                check(db.game(id)!!.cash == 249_000.0 && db.businessState(id).debt == 0.0)
+                val giant = competitors.maxBy { it.game.marketSize }
+                val rivalRelease = db.releases(giant.game.id).single()
+                val quoteBefore = db.standings(id).first { it.game.id == giant.game.id }.acquisitionPrice
+                db.writableDatabase.execSQL("UPDATE releases SET peak_popularity = 200 WHERE id = ?", arrayOf(rivalRelease.id))
+                val quoteAfter = db.standings(id).first { it.game.id == giant.game.id }
+                check(quoteAfter.brandValue > 0 && quoteAfter.acquisitionPrice > quoteBefore)
+                db.writableDatabase.execSQL("UPDATE games SET cash = 100000000 WHERE id = ?", arrayOf(id))
+                db.acquireRival(id, giant.game.id)
+                check(db.marketReach(id) == 1 + giant.game.marketSize)
+                check(db.recipes(id).any { it.id == rivalRelease.recipeId && it.popularity == 200.0 })
+
+                db.writableDatabase.execSQL("UPDATE games SET cash = -1 WHERE id = ?", arrayOf(id))
+                val offer = checkNotNull(db.buyoutOffer(id))
+                val warehouse = run {
+                    db.writableDatabase.execSQL("UPDATE games SET cash = 10000 WHERE id = ?", arrayOf(id))
+                    db.addWarehouse(id, "For sale", 50)
+                    db.writableDatabase.execSQL("UPDATE games SET cash = -1 WHERE id = ?", arrayOf(id))
+                    db.warehouses(id).first { it.name == "For sale" }
+                }
+                db.acceptBuyout(id, offer.game.id)
+                check(db.businessState(id).outcome.contains(offer.game.distilleryName))
+                check(db.warehouses(offer.game.id).any { it.id == warehouse.id })
+                check(runCatching { db.nextTurn(id) }.isFailure)
+                GameDatabase(targetContext, name).use { reopened ->
+                    check(reopened.businessState(id).outcome.contains(offer.game.distilleryName))
+                }
+
+                val bankrupt = db.createGame("Bankrupt", "Tester")
+                db.writableDatabase.execSQL("UPDATE games SET cash = -1 WHERE id = ?", arrayOf(bankrupt))
+                repeat(2) {
+                    db.nextTurn(bankrupt)
+                    check(db.businessState(bankrupt).negativeQuarters == it + 1)
+                    check(db.businessState(bankrupt).outcome.isEmpty())
+                }
+                db.takeLoan(bankrupt, 50_000.0)
+                db.nextTurn(bankrupt)
+                check(db.businessState(bankrupt).negativeQuarters == 0)
+                db.writableDatabase.execSQL("UPDATE games SET cash = -1 WHERE id = ?", arrayOf(bankrupt))
+                repeat(3) { db.nextTurn(bankrupt) }
+                check(db.businessState(bankrupt).outcome.contains("Insolvent"))
+                check(runCatching { db.nextTurn(bankrupt) }.isFailure)
+                check(runCatching { db.takeLoan(bankrupt, 50_000.0) }.isFailure)
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
+    private fun checkLineagePopularity() {
+        val name = "popularity-test-${UUID.randomUUID()}.db"
+        try {
+            GameDatabase(targetContext, name, businessRandom = calmBusiness).use { db ->
+                val id = db.createGame("Brand", "Tester")
+                db.addWarehouse(id, "Warehouse", 100)
+                val warehouse = db.warehouses(id).single()
+                db.addBatch(id, warehouse.id, "Flagship", 10, "RYE", ProductionGrade.SELECT)
+                val batch = db.batches(id).single()
+                db.writableDatabase.execSQL("UPDATE batches SET age_months = 84, base_quality = 55 WHERE id = ?", arrayOf(batch.id))
+                db.releaseBatch(id, batch.id)
+                db.nextTurn(id)
+                val first = db.releases(id).single()
+                check(first.peakPopularity > 0)
+                val recipe = db.recipes(id).single()
+                check(recipe.popularity == first.peakPopularity)
+                check(db.standings(id).first { it.game.id == id }.brandValue > 0)
+                db.repeatRecipe(id, recipe.id, warehouse.id, 2)
+                val second = db.batches(id).single()
+                db.writableDatabase.execSQL("UPDATE batches SET age_months = 84, base_quality = 55 WHERE id = ?", arrayOf(second.id))
+                db.releaseBatch(id, second.id)
+                val edition = db.releases(id).last()
+                check(edition.inheritedPopularity == first.peakPopularity)
+                val base = quarterlyDemand(edition.quality, edition.proof, edition.price, 1.0)
+                check(quarterlyDemand(edition.quality, edition.proof, edition.price, 1.0, inheritedPopularity = edition.inheritedPopularity) > base)
+                db.repeatRecipe(id, recipe.id, warehouse.id, 2)
+                val third = db.batches(id).single()
+                db.writableDatabase.execSQL("UPDATE batches SET age_months = 84, base_quality = 60 WHERE id = ?", arrayOf(third.id))
+                db.releaseBatch(id, third.id)
+                check(db.releases(id).last().inheritedPopularity > edition.inheritedPopularity)
+                db.repeatRecipe(id, recipe.id, warehouse.id, 2)
+                val fourth = db.batches(id).single()
+                db.writableDatabase.execSQL("UPDATE batches SET age_months = 0, base_quality = 35 WHERE id = ?", arrayOf(fourth.id))
+                db.releaseBatch(id, fourth.id)
+                check(db.releases(id).last().inheritedPopularity == 0.0)
+                GameDatabase(targetContext, name).use { reopened ->
+                    check(reopened.releases(id).first { it.id == edition.id }.inheritedPopularity == first.peakPopularity)
+                }
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
+    private fun checkVersionSixMigration() {
+        val name = "version-six-test-${UUID.randomUUID()}.db"
+        try {
+            VersionSixDatabase(targetContext, name).use { old ->
+                old.writableDatabase.execSQL("INSERT INTO games (id, distillery_name, player_name, year, quarter, cash) VALUES (1, 'Old', 'Tester', 2020, 1, 12345)")
+                old.writableDatabase.execSQL("INSERT INTO business (game_id, debt) VALUES (1, 500)")
+                repeat(4) {
+                    old.writableDatabase.execSQL("INSERT INTO games (distillery_name, player_name, year, quarter, cash, parent_id) VALUES (?, 'Rival', 2020, 1, 50000, 1)",
+                        arrayOf<Any>("Existing $it"))
+                }
+            }
+            GameDatabase(targetContext, name, businessRandom = calmBusiness).use { db ->
+                check(db.game(1)!!.cash == 12_345.0 && db.businessState(1).debt == 500.0)
+                check(db.businessState(1).negativeQuarters == 0 && db.businessState(1).outcome.isEmpty())
+                check(db.standings(1).size == 9)
+                check(db.standings(1).count { it.game.distilleryName.startsWith("Existing ") } == 4)
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
     private fun checkMarketingAndSpecial(db: GameDatabase, databaseName: String) {
         val gameId = db.createGame("Campaign test", "Tester")
         val otherId = db.createGame("Other campaign", "Tester")
@@ -241,7 +461,7 @@ class GameplayTestRunner : Instrumentation() {
                 val otherId = db.createGame("Isolated", "Tester")
                 db.addWarehouse(gameId, "Home", 50)
                 val warehouseId = db.warehouses(gameId).single().id
-                check(db.game(gameId)!!.cash == 90_000.0)
+                check(db.game(gameId)!!.cash == 240_000.0)
                 check(runCatching { db.addWarehouse(gameId, "", 50) }.isFailure)
                 db.addBatch(gameId, warehouseId, "Flagship", 2, "BOURBON", ProductionGrade.SELECT, Cask.REFILL)
                 val batchId = db.batches(gameId).single().id
@@ -256,7 +476,7 @@ class GameplayTestRunner : Instrumentation() {
                 check(db.recipes(gameId).single().nextEdition == 3)
                 check(runCatching { db.repeatRecipe(otherId, recipe.id, warehouseId, 1) }.isFailure)
                 val standings = db.standings(gameId)
-                check(standings.size == 5 && db.games().size == 2)
+                check(standings.size == 9 && db.games().size == 2)
                 check(standings.filter { it.game.id != gameId }.all { it.barrels > 0 && it.cases > 0 })
                 db.nextTurn(gameId)
                 check(db.standings(gameId).all { it.game.quarter == 2 })
@@ -265,15 +485,15 @@ class GameplayTestRunner : Instrumentation() {
                 val stock = db.batches(rival.game.id).associate { it.id to it.ageMonths }
                 val oldRecipes = db.recipes(rival.game.id).map { it.id }
                 val warehousesBefore = db.warehouses(gameId).size
-                db.writableDatabase.execSQL("UPDATE games SET cash = 10000000 WHERE id = ?", arrayOf(gameId))
+                db.writableDatabase.execSQL("UPDATE games SET cash = 100000000 WHERE id = ?", arrayOf(gameId))
                 check(db.standings(gameId).first().game.id == gameId)
                 check(runCatching { db.acquireRival(otherId, rival.game.id) }.isFailure)
                 db.acquireRival(gameId, rival.game.id)
-                check(db.game(gameId)!!.cash == 10_000_000.0 - rival.acquisitionPrice)
+                check(db.game(gameId)!!.cash == 100_000_000.0 - rival.acquisitionPrice)
                 check(db.warehouses(gameId).size == warehousesBefore + 1)
                 check(db.batches(gameId).filter { it.id in stock }.all { it.ageMonths == stock.getValue(it.id) })
                 check(db.recipes(gameId).map { it.id }.containsAll(oldRecipes))
-                check(db.standings(gameId).size == 4)
+                check(db.standings(gameId).size == 8)
                 check(runCatching { db.acquireRival(gameId, rival.game.id) }.isFailure)
                 val expandedRelease = db.writableDatabase.insertOrThrow("releases", null, ContentValues().apply {
                     put("game_id", gameId)
@@ -305,7 +525,7 @@ class GameplayTestRunner : Instrumentation() {
                 db.repayFunding(otherId)
                 check(db.businessState(otherId).debt == 0.0 && db.game(otherId)!!.cash == 5_000.0)
                 GameDatabase(targetContext, name).use { reopened ->
-                    check(reopened.standings(gameId).size == 4)
+                    check(reopened.standings(gameId).size == 8)
                     check(reopened.recipes(gameId).map { it.id }.contains(recipe.id))
                     check(reopened.warehouses(gameId).first { it.id == warehouseId }.insured)
                 }
@@ -543,6 +763,49 @@ private class VersionFiveDatabase(private val context: Context, private val data
         VersionFourDatabase(context, databaseName).onCreate(db)
         db.execSQL("ALTER TABLE releases ADD COLUMN award_active INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE releases ADD COLUMN last_competition_turn INTEGER NOT NULL DEFAULT -1")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+}
+
+private class VersionSixDatabase(private val context: Context, private val databaseName: String) : SQLiteOpenHelper(context, databaseName, null, 6) {
+    override fun onCreate(db: SQLiteDatabase) {
+        VersionFiveDatabase(context, databaseName).onCreate(db)
+        db.execSQL("ALTER TABLE games ADD COLUMN parent_id INTEGER")
+        db.execSQL("ALTER TABLE games ADD COLUMN acquired INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE games ADD COLUMN started_turn INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE warehouses ADD COLUMN condition INTEGER NOT NULL DEFAULT 100")
+        db.execSQL("ALTER TABLE warehouses ADD COLUMN safety INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE warehouses ADD COLUMN insured INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE batches ADD COLUMN yield_factor REAL NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE batches ADD COLUMN recipe_id INTEGER")
+        db.execSQL("ALTER TABLE batches ADD COLUMN edition INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("DROP TABLE releases")
+        db.execSQL("""CREATE TABLE releases (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INTEGER NOT NULL,
+            name TEXT NOT NULL, type TEXT NOT NULL, quality INTEGER NOT NULL, proof INTEGER NOT NULL,
+            inventory INTEGER NOT NULL, price REAL NOT NULL, revenue REAL NOT NULL DEFAULT 0,
+            special INTEGER NOT NULL DEFAULT 0, award_active INTEGER NOT NULL DEFAULT 0,
+            last_competition_turn INTEGER NOT NULL DEFAULT -1, recipe_id INTEGER, edition INTEGER NOT NULL DEFAULT 1)""")
+        db.execSQL("""CREATE TABLE business (game_id INTEGER PRIMARY KEY, cooldown INTEGER NOT NULL DEFAULT 0,
+            demand_quarters INTEGER NOT NULL DEFAULT 0, demand_type TEXT NOT NULL DEFAULT 'WHISKEY',
+            cost_quarters INTEGER NOT NULL DEFAULT 0, weather_quarters INTEGER NOT NULL DEFAULT 0, debt REAL NOT NULL DEFAULT 0)""")
+        db.execSQL("""CREATE TABLE recipes (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INTEGER NOT NULL, name TEXT NOT NULL,
+            type TEXT NOT NULL, grade TEXT NOT NULL, cask TEXT NOT NULL, target_age INTEGER NOT NULL,
+            proof INTEGER NOT NULL, next_edition INTEGER NOT NULL DEFAULT 2)""")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+}
+
+private class VersionSevenDatabase(private val context: Context, private val databaseName: String) : SQLiteOpenHelper(context, databaseName, null, 7) {
+    override fun onCreate(db: SQLiteDatabase) {
+        VersionSixDatabase(context, databaseName).onCreate(db)
+        db.execSQL("ALTER TABLE games ADD COLUMN market_size INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE games ADD COLUMN world_expanded INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE business ADD COLUMN negative_quarters INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE business ADD COLUMN outcome TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE releases ADD COLUMN peak_popularity REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE releases ADD COLUMN inherited_popularity REAL NOT NULL DEFAULT 0")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
