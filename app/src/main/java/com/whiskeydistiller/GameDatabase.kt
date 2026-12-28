@@ -194,7 +194,7 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                     put("type", type)
                 },
             )
-            db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf(cost, gameId))
+            db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf<Any>(cost, gameId))
             recordTransaction(db, current, "Produced $name", -cost)
             db.setTransactionSuccessful()
         } finally {
@@ -211,7 +211,7 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 ?: error("Batch $batchId was not found")
             val proceeds = releaseValue(batch.barrels, batch.ageMonths)
             check(db.delete("batches", "id = ? AND game_id = ?", arrayOf(batchId.toString(), gameId.toString())) == 1)
-            db.execSQL("UPDATE games SET cash = cash + ? WHERE id = ?", arrayOf(proceeds, gameId))
+            db.execSQL("UPDATE games SET cash = cash + ? WHERE id = ?", arrayOf<Any>(proceeds, gameId))
             recordTransaction(db, current, "Released ${batch.name}", proceeds)
             db.setTransactionSuccessful()
         } finally {
@@ -228,7 +228,7 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 "Emergency funding is only available when you cannot produce or release a batch."
             }
             val amount = STARTING_CASH - current.cash
-            db.execSQL("UPDATE games SET cash = ? WHERE id = ?", arrayOf(STARTING_CASH, gameId))
+            db.execSQL("UPDATE games SET cash = ? WHERE id = ?", arrayOf<Any>(STARTING_CASH, gameId))
             recordTransaction(db, current, "Emergency funding", amount)
             db.setTransactionSuccessful()
         } finally {
