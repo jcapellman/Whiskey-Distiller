@@ -34,8 +34,8 @@ data class Batch(
 data class GameEvent(val date: String, val description: String)
 data class LedgerEntry(val description: String, val amount: Double, val date: String)
 
-class GameDatabase(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "whiskey-distiller.db", null, 1) {
+class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.db") :
+    SQLiteOpenHelper(context.applicationContext, databaseName, null, 1) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -171,23 +171,84 @@ class GameDatabase(context: Context) :
     }
 
     fun addBatch(gameId: Long, warehouseId: Long, name: String, barrels: Int, type: String) {
-        val warehouse = warehouses(gameId).firstOrNull { it.id == warehouseId }
-            ?: error("Warehouse $warehouseId was not found")
-        require(barrels > 0 && barrels <= warehouse.capacity - warehouse.barrelsStored) {
-            "The batch exceeds the remaining warehouse capacity."
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = game(gameId) ?: error("Saved game $gameId was not found")
+            val warehouse = warehouses(gameId).firstOrNull { it.id == warehouseId }
+                ?: error("Warehouse $warehouseId was not found")
+            require(name.isNotBlank() && barrels > 0 && barrels <= warehouse.capacity - warehouse.barrelsStored) {
+                "The batch exceeds the remaining warehouse capacity or has an invalid name."
+            }
+            val cost = barrels * PRODUCTION_COST
+            require(current.cash >= cost) { "Not enough cash to produce this batch." }
+            db.insertOrThrow(
+                "batches",
+                null,
+                ContentValues().apply {
+                    put("game_id", gameId)
+                    put("warehouse_id", warehouseId)
+                    put("name", name)
+                    put("barrels", barrels)
+                    put("age_months", 0)
+                    put("type", type)
+                },
+            )
+            db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf(cost, gameId))
+            recordTransaction(db, current, "Produced $name", -cost)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        writableDatabase.insertOrThrow(
-            "batches",
-            null,
-            ContentValues().apply {
-                put("game_id", gameId)
-                put("warehouse_id", warehouseId)
-                put("name", name)
-                put("barrels", barrels)
-                put("age_months", 0)
-                put("type", type)
-            },
-        )
+    }
+
+    fun releaseBatch(gameId: Long, batchId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = game(gameId) ?: error("Saved game $gameId was not found")
+            val batch = batches(gameId).firstOrNull { it.id == batchId }
+                ?: error("Batch $batchId was not found")
+            val proceeds = releaseValue(batch.barrels, batch.ageMonths)
+            check(db.delete("batches", "id = ? AND game_id = ?", arrayOf(batchId.toString(), gameId.toString())) == 1)
+            db.execSQL("UPDATE games SET cash = cash + ? WHERE id = ?", arrayOf(proceeds, gameId))
+            recordTransaction(db, current, "Released ${batch.name}", proceeds)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun emergencyFunding(gameId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = game(gameId) ?: error("Saved game $gameId was not found")
+            require(current.cash < PRODUCTION_COST && batches(gameId).isEmpty()) {
+                "Emergency funding is only available when you cannot produce or release a batch."
+            }
+            val amount = STARTING_CASH - current.cash
+            db.execSQL("UPDATE games SET cash = ? WHERE id = ?", arrayOf(STARTING_CASH, gameId))
+            recordTransaction(db, current, "Emergency funding", amount)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun recordTransaction(db: SQLiteDatabase, game: Game, description: String, amount: Double) {
+        val date = "${game.quarter}-${game.year}"
+        db.insertOrThrow("ledger", null, ContentValues().apply {
+            put("game_id", game.id)
+            put("date", date)
+            put("description", description)
+            put("amount", amount)
+        })
+        db.insertOrThrow("events", null, ContentValues().apply {
+            put("game_id", game.id)
+            put("date", date)
+            put("description", "$description: ${money(amount)}.")
+        })
     }
 
     fun events(gameId: Long): List<GameEvent> = readableDatabase.query(
@@ -232,7 +293,7 @@ class GameDatabase(context: Context) :
             val barrels = db.rawQuery(
                 "SELECT COALESCE(SUM(barrels), 0) FROM batches WHERE game_id = ?",
                 arrayOf(gameId.toString()),
-            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
             val cost = barrels * BARREL_COST
             val cash = current.cash - cost
             db.update(
@@ -284,8 +345,14 @@ class GameDatabase(context: Context) :
 
     companion object {
         const val STARTING_CASH = 100.0
+        const val PRODUCTION_COST = 20.0
         const val BARREL_COST = 10.0
+        const val RELEASE_BASE = 30.0
+        const val RELEASE_PER_QUARTER = 15.0
     }
 }
+
+fun releaseValue(barrels: Int, ageMonths: Int): Double =
+    barrels * (GameDatabase.RELEASE_BASE + (ageMonths / 3) * GameDatabase.RELEASE_PER_QUARTER)
 
 fun money(amount: Double): String = "$" + "%,.2f".format(java.util.Locale.US, amount)

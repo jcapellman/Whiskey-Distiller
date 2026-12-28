@@ -11,7 +11,11 @@ An Android-only whiskey distillery management game. Build warehouses, produce an
 
 ## Graphics and interface
 
-The home screen and distillery dashboard feature original, scalable Compose artwork. The dashboard groups cash and season information with quick-access management cards, while retaining Android system light and dark themes.
+The interface features original, scalable Compose illustrations, screen-specific motifs, and dashboard icons. It follows Android system light and dark themes.
+
+## Playing
+
+Create a warehouse, then start a batch from **Batch Management**. Production costs $20 per barrel, and storage costs $10 per barrel each quarter. Release a batch at any age for $30 per barrel plus $15 per barrel per quarter aged. Releases free warehouse space and add proceeds to your cash; production, releases, and storage appear in Financials. Advancing a quarter shows the storage cost before you confirm. If you have no batches and cannot afford production, emergency funding can restore your cash to $100.
 
 ## Build
 
@@ -20,10 +24,12 @@ Use Android Studio compatible with Android Gradle Plugin 9.5.0, JDK 17, and Andr
 Install SDK platform `platforms;android-37.2` and build tools `36.0.0`, set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to your SDK directory, then run:
 
 ```sh
-./gradlew :app:assembleDebug :app:lintDebug
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
 ```
 
 The installable, automatically debug-signed APK is at `app/build/outputs/apk/debug/app-debug.apk`. No release signing credentials are required.
+
+With an Android device or emulator connected, run the gameplay database checks with `./gradlew :app:installDebug :app:installDebugAndroidTest` followed by `adb shell am instrument -w com.whiskeydistiller.test/com.whiskeydistiller.GameplayTestRunner`.
 
 ## Test on your Android device
 

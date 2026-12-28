@@ -37,7 +37,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6.5.0
 
       - name: Build APK and run Android lint
-        run: ./gradlew :app:assembleDebug :app:lintDebug --no-daemon
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v7.0.2
