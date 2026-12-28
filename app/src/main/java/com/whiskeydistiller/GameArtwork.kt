@@ -35,6 +35,7 @@ internal enum class Artwork(val caption: String) {
     WAREHOUSE("ROOM TO MATURE"),
     BATCH("FROM BARREL TO BOTTLE"),
     MARKETING("SHARE YOUR STORY"),
+    COMPETITION("CELEBRATE THE CRAFT"),
     EVENTS("THE STORY SO FAR"),
     FINANCIALS("KEEPING THE BOOKS"),
     SETTINGS("YOUR DISTILLERY"),
@@ -102,6 +103,15 @@ private fun BannerMark(artwork: Artwork, modifier: Modifier = Modifier) {
                 line(.27f, .62f, .33f, .82f); line(.33f, .82f, .44f, .82f)
                 line(.44f, .82f, .4f, .65f); line(.83f, .4f, .93f, .35f)
                 line(.83f, .62f, .93f, .67f)
+            }
+            Artwork.COMPETITION -> {
+                line(.3f, .18f, .7f, .18f); line(.3f, .18f, .34f, .48f)
+                line(.7f, .18f, .66f, .48f); line(.34f, .48f, .5f, .61f)
+                line(.66f, .48f, .5f, .61f); line(.5f, .61f, .5f, .8f)
+                line(.34f, .84f, .66f, .84f); line(.3f, .28f, .16f, .28f)
+                line(.16f, .28f, .2f, .48f); line(.2f, .48f, .34f, .52f)
+                line(.7f, .28f, .84f, .28f); line(.84f, .28f, .8f, .48f)
+                line(.8f, .48f, .66f, .52f)
             }
             Artwork.STILL, Artwork.DISTILLERY -> {
                 val still = Path().apply {

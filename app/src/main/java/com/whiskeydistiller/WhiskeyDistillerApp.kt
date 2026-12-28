@@ -51,6 +51,7 @@ private enum class Screen(val title: String) {
     WAREHOUSES("Warehouses"),
     BATCHES("Batch Management"),
     MARKETING("Marketing"),
+    COMPETITIONS("Competitions"),
     EVENTS("Events"),
     FINANCIALS("Financials"),
     SAVE("Save Game"),
@@ -65,6 +66,7 @@ private fun Screen.artwork(): Artwork = when (this) {
     Screen.WAREHOUSES -> Artwork.WAREHOUSE
     Screen.BATCHES -> Artwork.BATCH
     Screen.MARKETING -> Artwork.MARKETING
+    Screen.COMPETITIONS -> Artwork.COMPETITION
     Screen.EVENTS -> Artwork.EVENTS
     Screen.FINANCIALS -> Artwork.FINANCIALS
     Screen.OPTIONS -> Artwork.SETTINGS
@@ -162,6 +164,7 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                             onWarehouses = { navigate(Screen.WAREHOUSES) },
                             onBatches = { navigate(Screen.BATCHES) },
                             onMarketing = { navigate(Screen.MARKETING) },
+                            onCompetitions = { navigate(Screen.COMPETITIONS) },
                             onEvents = { navigate(Screen.EVENTS) },
                             onFinancials = { navigate(Screen.FINANCIALS) },
                             onSave = { navigate(Screen.SAVE) },
@@ -212,6 +215,13 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                     MarketingScreen(it, database.releases(it.id)) {
                         database.startCampaign(it.id)
                         revision++
+                    }
+                }
+                Screen.COMPETITIONS -> game?.let {
+                    CompetitionScreen(it, database.releases(it.id)) { release ->
+                        val won = database.enterCompetition(it.id, release.id)
+                        revision++
+                        won
                     }
                 }
                 Screen.EVENTS -> game?.let { EventScreen(database.events(it.id)) }
@@ -302,6 +312,7 @@ private fun DashboardScreen(
     onWarehouses: () -> Unit,
     onBatches: () -> Unit,
     onMarketing: () -> Unit,
+    onCompetitions: () -> Unit,
     onEvents: () -> Unit,
     onFinancials: () -> Unit,
     onSave: () -> Unit,
@@ -345,7 +356,10 @@ private fun DashboardScreen(
         NavigationTile("Events", "Quarterly updates", onEvents, Modifier.weight(1f))
         NavigationTile("Financials", "Review your books", onFinancials, Modifier.weight(1f))
     }
-    NavigationTile("Marketing", if (game.campaignActive) "Campaign scheduled for next quarter" else "Promote your bottled releases", onMarketing, Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        NavigationTile("Marketing", if (game.campaignActive) "Campaign scheduled" else "Promote releases", onMarketing, Modifier.weight(1f))
+        NavigationTile("Competitions", "Enter for awards", onCompetitions, Modifier.weight(1f))
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = onOptions, modifier = Modifier.weight(1f)) { Text("Options") }
         OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f)) { Text("Save") }
@@ -480,9 +494,10 @@ private fun BatchScreen(
                 Text(release.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("${release.type} · quality ${release.quality}/100 · ${release.proof} proof")
                 if (release.special) Text("SPECIAL RELEASE", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                if (release.awardActive) Text("AWARD BOOST NEXT QUARTER", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Text("${release.inventory} cases remaining · ${money(release.price)} per case · earned ${money(release.revenue)}")
                 if (release.inventory > 0) {
-                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1), release.special, campaignActive)
+                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1), release.special, campaignActive, release.awardActive)
                     Text("Next-quarter demand: up to ${minOf(release.inventory, demand)} cases before shared market limits.")
                     val suggested = suggestedPrice(release.quality, release.proof, release.special)
                     PriceChoices(release.price, suggested) { tier -> onPrice(release, roundedPrice(suggested * tier.multiplier)) }
@@ -661,6 +676,56 @@ private fun MarketingScreen(game: Game, releases: List<BottledRelease>, onStart:
             text = { Text("Spend ${money(CAMPAIGN_COST)} now to promote bottled releases next quarter?") },
             confirmButton = { TextButton(onClick = { onStart(); confirming = false }) { Text("Schedule") } },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun CompetitionScreen(game: Game, releases: List<BottledRelease>, onEnter: (BottledRelease) -> Boolean) {
+    var entry by remember { mutableStateOf<BottledRelease?>(null) }
+    var result by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val available = releases.filter { it.inventory > 0 }
+    val turn = competitionTurn(game.year, game.quarter)
+    InfoCard(
+        "Distillers' competition",
+        "Enter a bottled release once per quarter for ${money(COMPETITION_ENTRY_COST)}. Higher quality improves its chance of winning. Winners gain 50% demand next quarter, alongside marketing; shared market limits still apply. The fee is paid even if you lose.",
+    )
+    Text("Available cash: ${money(game.cash)}", fontWeight = FontWeight.Bold)
+    if (available.isEmpty()) InfoCard("No bottled inventory", "Bottle a batch to enter a competition.")
+    available.forEach { release ->
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(release.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("${release.type} · quality ${release.quality}/100 · ${release.inventory} cases")
+                Text("Chance of an award: ${competitionChance(release.quality)}%")
+                when {
+                    release.lastCompetitionTurn == turn -> Text(if (release.awardActive) "Award won; boost applies next quarter." else "Already entered this quarter.")
+                    game.cash < COMPETITION_ENTRY_COST -> Text("Not enough cash for the entry fee.", color = MaterialTheme.colorScheme.error)
+                    else -> OutlinedButton(onClick = { entry = release }) { Text("Enter competition") }
+                }
+            }
+        }
+    }
+    entry?.let { release ->
+        AlertDialog(
+            onDismissRequest = { entry = null },
+            title = { Text("Enter ${release.name}?") },
+            text = { Text("Pay ${money(COMPETITION_ENTRY_COST)} for a ${competitionChance(release.quality)}% chance of winning. The result is immediate and the fee is non-refundable.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    result = release.name to onEnter(release)
+                    entry = null
+                }) { Text("Enter") }
+            },
+            dismissButton = { TextButton(onClick = { entry = null }) { Text("Cancel") } },
+        )
+    }
+    result?.let { (name, won) ->
+        AlertDialog(
+            onDismissRequest = { result = null },
+            title = { Text(if (won) "Award won!" else "No award this time") },
+            text = { Text(if (won) "$name gains 50% demand next quarter." else "$name can enter again next quarter.") },
+            confirmButton = { TextButton(onClick = { result = null }) { Text("OK") } },
         )
     }
 }
