@@ -31,7 +31,7 @@ internal fun IndustryScreen(
     onAcquire: (Standing) -> Unit,
 ) {
     var inspecting by remember { mutableStateOf<Standing?>(null) }
-    Text("Ranked by cash plus conservatively valued stock and buildings, less maintenance liability and funding debt. Profit is operating cash flow over four quarters, not accounting profit. Sales share compares this world's active distilleries.")
+    Text("Ranked by cash plus conservatively valued stock, buildings and established brands, less maintenance liability and funding debt. Profit is operating cash flow over four quarters, not accounting profit. Sales share compares this world's active distilleries.")
     Text("Years tracked: ${(competitionTurn(game.year, game.quarter) - game.startedTurn) / 4.0}. Older saves start tracking at the business update.")
     val totalSales = standings.sumOf { it.sales }
     standings.forEachIndexed { index, company ->
@@ -56,9 +56,10 @@ internal fun IndustryScreen(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Price ${money(company.acquisitionPrice)}; available cash ${money(game.cash)}.")
-                    Text("Transfers warehouses, aging batches, bottled inventory, recipes, and one market allotment. Seller cash, debt and history do not transfer. No automatic repairs or fresh stock.")
+                    Text("Transfers warehouses, aging batches, bottled inventory, recipes, and the seller's market reach. Seller cash, debt and history do not transfer. No automatic repairs or fresh stock.")
                     Text("${company.barrels} aging barrels · ${company.cases} bottled cases")
                     Text("Next-quarter operating cost ${money(company.storageCost)} · maintenance liability ${money(company.maintenanceLiability)}")
+                    Text("Included lineage value ${money(company.brandValue)} · market reach ${company.game.marketSize}")
                     warehouses.getValue(company.game.id).forEach {
                         Text("${it.name}: ${it.capacity} capacity, condition ${it.condition}/100, ${if (it.insured) "insured" else "uninsured"}.")
                     }
@@ -88,7 +89,7 @@ internal fun LineageScreen(
     var selected by remember { mutableStateOf<ReleaseRecipe?>(null) }
     var warehouseId by remember { mutableStateOf<Long?>(null) }
     var barrels by remember { mutableStateOf("1") }
-    Text("Bottling saves your production recipe, target age and proof. The next edition starts fresh and must mature again; quality, sales and awards are not cloned. Each edition can be bottled earlier or later.")
+    Text("A popular edition builds brand demand. Its next edition inherits that demand when bottled at equal or better quality; price, market conditions and available stock still affect sales. Awards do not transfer.")
     if (recipes.isEmpty()) Text("Bottle a release to establish its lineage. Older bottled releases have no recorded recipe.")
     recipes.forEach { recipe ->
         Card(Modifier.fillMaxWidth()) {
@@ -97,6 +98,7 @@ internal fun LineageScreen(
                 Text("${recipe.type} · ${recipe.grade.label} · ${recipe.cask.label}")
                 Text("Target ${recipe.targetAge} months · ${recipe.proof} proof · lineage sales ${money(recipe.revenue)}")
                 Text("Next edition ${recipe.nextEdition}")
+                Text("Brand demand benchmark ${"%.1f".format(recipe.popularity)} cases per quarter before market and price effects")
                 OutlinedButton(onClick = {
                     selected = recipe
                     warehouseId = warehouses.firstOrNull { it.barrelsStored < it.capacity && it.condition > 20 }?.id

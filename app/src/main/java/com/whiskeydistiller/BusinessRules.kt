@@ -6,6 +6,8 @@ const val DISTRIBUTION_COST_PER_CASE = 35.0
 const val WAREHOUSE_OVERHEAD_PER_BARREL = 3.0
 const val INSURANCE_PER_CAPACITY = 2.0
 const val SAFETY_COST_PER_CAPACITY = 100.0
+const val LOAN_LIMIT = 250_000.0
+const val BUYOUT_CASH_LIMIT = 25_000.0
 
 enum class BusinessRisk(val label: String, val annualChance: Double) {
     CASK("Defective casks", 0.15),
@@ -39,6 +41,8 @@ data class BusinessState(
     val costQuarters: Int,
     val weatherQuarters: Int,
     val debt: Double,
+    val negativeQuarters: Int = 0,
+    val outcome: String = "",
 ) {
     fun demandFactor(type: String): Double = when {
         demandQuarters == 0 -> 1.0
@@ -59,6 +63,7 @@ data class ReleaseRecipe(
     val proof: Int,
     val nextEdition: Int,
     val revenue: Double,
+    val popularity: Double = 0.0,
 )
 
 data class Standing(
@@ -74,4 +79,5 @@ data class Standing(
     val storageCost: Double,
     val maintenanceLiability: Double,
     val debt: Double,
+    val brandValue: Double = 0.0,
 )

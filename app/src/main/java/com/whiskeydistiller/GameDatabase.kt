@@ -17,6 +17,7 @@ data class Game(
     val parentId: Long? = null,
     val acquired: Boolean = false,
     val startedTurn: Long = 0,
+    val marketSize: Int = 1,
 )
 
 data class Warehouse(
@@ -55,7 +56,7 @@ class GameDatabase(
     databaseName: String = "whiskey-distiller.db",
     private val competitionRandom: Random = Random.Default,
     private val businessRandom: Random = Random.Default,
-) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 6) {
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 7) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -110,6 +111,7 @@ class GameDatabase(
         )
         createReleases(db)
         createBusiness(db)
+        expandBusiness(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -157,6 +159,16 @@ class GameDatabase(
                 'Business balance updated: unsold case prices adjusted to the new wholesale scale. Cash, earned revenue and existing assets are preserved.'
                 FROM games""")
         }
+        if (oldVersion < 7) expandBusiness(db)
+    }
+
+    private fun expandBusiness(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE games ADD COLUMN market_size INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE games ADD COLUMN world_expanded INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE business ADD COLUMN negative_quarters INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE business ADD COLUMN outcome TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE releases ADD COLUMN peak_popularity REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE releases ADD COLUMN inherited_popularity REAL NOT NULL DEFAULT 0")
     }
 
     private fun createBusiness(db: SQLiteDatabase) {
@@ -379,6 +391,12 @@ class GameDatabase(
             val requestedPrice = price ?: suggestedPrice(quality, proof, special)
             require(requestedPrice.isFinite() && requestedPrice in 100.0..10_000.0) { "Case price must be between $100 and $10,000." }
             val casePrice = roundedPrice(requestedPrice)
+            val predecessor = batch.recipeId?.let { id ->
+                releases(gameId).filter { it.recipeId == id && it.edition < batch.edition }.maxByOrNull { it.edition }
+            }
+            val inherited = if (predecessor != null && quality >= predecessor.quality)
+                maxOf(predecessor.peakPopularity, predecessor.inheritedPopularity) * (1 + (quality - predecessor.quality) * 0.01)
+            else 0.0
             val recipeId = batch.recipeId ?: db.insertOrThrow("recipes", null, ContentValues().apply {
                 put("game_id", gameId)
                 put("name", batch.name)
@@ -399,6 +417,7 @@ class GameDatabase(
                 put("special", if (special) 1 else 0)
                 put("recipe_id", recipeId)
                 put("edition", batch.edition)
+                put("inherited_popularity", inherited)
             })
             check(db.delete("batches", "id = ? AND game_id = ?", arrayOf(batchId.toString(), gameId.toString())) == 1)
             if (special) {
@@ -418,7 +437,7 @@ class GameDatabase(
 
     fun releases(gameId: Long): List<BottledRelease> = readableDatabase.rawQuery(
         """SELECT id, name, type, quality, proof, inventory, price, revenue, special,
-                  award_active, last_competition_turn, recipe_id, edition FROM releases WHERE game_id = ? ORDER BY id""",
+                  award_active, last_competition_turn, recipe_id, edition, peak_popularity, inherited_popularity FROM releases WHERE game_id = ? ORDER BY id""",
         arrayOf(gameId.toString()),
     ).use { cursor ->
         buildList {
@@ -426,7 +445,7 @@ class GameDatabase(
                 BottledRelease(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getInt(3),
                     cursor.getInt(4), cursor.getInt(5), cursor.getDouble(6), cursor.getDouble(7),
                     cursor.getInt(8) != 0, cursor.getInt(9) != 0, cursor.getLong(10),
-                    if (cursor.isNull(11)) null else cursor.getLong(11), cursor.getInt(12)),
+                    if (cursor.isNull(11)) null else cursor.getLong(11), cursor.getInt(12), cursor.getDouble(13), cursor.getDouble(14)),
             )
         }
     }
@@ -498,9 +517,9 @@ class GameDatabase(
                 releases(gameId).none { it.inventory > 0 }) {
                 "Emergency funding is only available when no batches or bottled inventory remain."
             }
-            val amount = STARTING_CASH - current.cash
+            val amount = EMERGENCY_CASH - current.cash
             businessState(gameId)
-            db.execSQL("UPDATE games SET cash = ? WHERE id = ?", arrayOf<Any>(STARTING_CASH, gameId))
+            db.execSQL("UPDATE games SET cash = ? WHERE id = ?", arrayOf<Any>(EMERGENCY_CASH, gameId))
             db.execSQL("UPDATE business SET debt = debt + ? WHERE game_id = ?", arrayOf<Any>(amount, gameId))
             recordTransaction(db, current, "Emergency funding", amount)
             db.setTransactionSuccessful()
@@ -557,10 +576,55 @@ class GameDatabase(
     fun businessState(gameId: Long): BusinessState {
         check(game(gameId) != null) { "Saved game was not found." }
         writableDatabase.execSQL("INSERT OR IGNORE INTO business (game_id) VALUES (?)", arrayOf(gameId))
-        return readableDatabase.rawQuery("SELECT cooldown, demand_quarters, demand_type, cost_quarters, weather_quarters, debt FROM business WHERE game_id = ?",
+        return readableDatabase.rawQuery("SELECT cooldown, demand_quarters, demand_type, cost_quarters, weather_quarters, debt, negative_quarters, outcome FROM business WHERE game_id = ?",
             arrayOf(gameId.toString())).use { cursor ->
             check(cursor.moveToFirst())
-            BusinessState(cursor.getInt(0), cursor.getInt(1), cursor.getString(2), cursor.getInt(3), cursor.getInt(4), cursor.getDouble(5))
+            BusinessState(cursor.getInt(0), cursor.getInt(1), cursor.getString(2), cursor.getInt(3), cursor.getInt(4), cursor.getDouble(5), cursor.getInt(6), cursor.getString(7))
+        }
+    }
+
+    fun takeLoan(gameId: Long, amount: Double) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = game(gameId) ?: error("Saved game was not found.")
+            val state = businessState(gameId)
+            require(current.parentId == null && state.outcome.isEmpty()) { "This game is over." }
+            require(amount in listOf(50_000.0, 100_000.0, 250_000.0) && state.debt + amount <= LOAN_LIMIT) { "Loan exceeds the available credit limit." }
+            db.execSQL("UPDATE games SET cash = cash + ? WHERE id = ?", arrayOf<Any>(amount, gameId))
+            db.execSQL("UPDATE business SET debt = debt + ? WHERE game_id = ?", arrayOf<Any>(amount, gameId))
+            recordTransaction(db, current, "Bank loan", amount)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun buyoutOffer(gameId: Long): Standing? {
+        val current = game(gameId) ?: error("Saved game was not found.")
+        if (current.parentId != null || current.cash > BUYOUT_CASH_LIMIT || businessState(gameId).outcome.isNotEmpty()) return null
+        val companies = standings(gameId)
+        val price = companies.first { it.game.id == gameId }.acquisitionPrice
+        return companies.filter { it.game.id != gameId && it.game.cash >= price }.maxByOrNull { it.game.cash }
+    }
+
+    fun acceptBuyout(gameId: Long, buyerId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val offer = buyoutOffer(gameId) ?: error("No buyout offer is available.")
+            require(offer.game.id == buyerId) { "This offer is no longer available." }
+            val current = game(gameId) ?: error("Saved game was not found.")
+            val price = standings(gameId).first { it.game.id == gameId }.acquisitionPrice
+            db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf<Any>(price, buyerId))
+            listOf("warehouses", "batches", "releases", "recipes").forEach { table ->
+                db.execSQL("UPDATE $table SET game_id = ? WHERE game_id = ?", arrayOf<Any>(buyerId, gameId))
+            }
+            db.execSQL("UPDATE business SET outcome = ? WHERE game_id = ?", arrayOf<Any>("Sold to ${offer.game.distilleryName} for ${money(price)}", gameId))
+            recordEvent(db, current, "Accepted ${offer.game.distilleryName}'s ${money(price)} buyout offer. Your game has ended.")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -582,14 +646,14 @@ class GameDatabase(
 
     fun recipes(gameId: Long): List<ReleaseRecipe> = readableDatabase.rawQuery(
         """SELECT r.id, r.name, r.type, r.grade, r.cask, r.target_age, r.proof, r.next_edition,
-                  COALESCE(SUM(b.revenue), 0)
+                  COALESCE(SUM(b.revenue), 0), COALESCE(MAX(MAX(b.peak_popularity, b.inherited_popularity)), 0)
            FROM recipes r LEFT JOIN releases b ON b.recipe_id = r.id AND b.game_id = r.game_id
            WHERE r.game_id = ? GROUP BY r.id ORDER BY r.id""", arrayOf(gameId.toString()),
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(ReleaseRecipe(cursor.getLong(0), cursor.getString(1), cursor.getString(2),
                 ProductionGrade.valueOf(cursor.getString(3)), Cask.valueOf(cursor.getString(4)),
-                cursor.getInt(5), cursor.getInt(6), cursor.getInt(7), cursor.getDouble(8)))
+                cursor.getInt(5), cursor.getInt(6), cursor.getInt(7), cursor.getDouble(8), cursor.getDouble(9)))
         }
     }
 
@@ -651,33 +715,41 @@ class GameDatabase(
         "SELECT * FROM games WHERE parent_id = ? AND acquired = 0 ORDER BY id", arrayOf(gameId.toString()),
     ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toGame()) } }
 
-    fun marketReach(gameId: Long): Int = readableDatabase.rawQuery(
-        "SELECT COUNT(*) FROM games WHERE parent_id = ? AND acquired = 1", arrayOf(gameId.toString()),
-    ).use { cursor -> cursor.moveToFirst(); 1 + cursor.getInt(0) }
+    fun marketReach(gameId: Long): Int = (game(gameId) ?: error("Saved game was not found.")).marketSize +
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(market_size), 0) FROM games WHERE parent_id = ? AND acquired = 1", arrayOf(gameId.toString()),
+        ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) }
 
     private fun ensureWorld(gameId: Long) {
         val current = game(gameId) ?: error("Saved game was not found.")
         require(current.parentId == null) { "Only player games have a rival world." }
         val exists = readableDatabase.rawQuery("SELECT COUNT(*) FROM games WHERE parent_id = ?", arrayOf(gameId.toString()))
             .use { it.moveToFirst(); it.getInt(0) > 0 }
-        if (exists) return
+        val expanded = readableDatabase.rawQuery("SELECT world_expanded FROM games WHERE id = ?", arrayOf(gameId.toString()))
+            .use { it.moveToFirst(); it.getInt(0) != 0 }
+        if (exists && expanded) return
         val db = writableDatabase
         db.beginTransaction()
         try {
-            listOf("Copper Creek", "Highland Oak", "Riverbend Spirits", "Old Granite").forEachIndexed { index, name ->
+            val names = (if (exists) emptyList() else listOf("Copper Creek", "Highland Oak", "Riverbend Spirits", "Old Granite")) +
+                listOf("Little Fork", "New Hearth", "Continental Spirits", "Heritage Brands")
+            names.forEachIndexed { index, name ->
+                val large = name == "Continental Spirits" || name == "Heritage Brands"
+                val size = if (large) (if (name == "Continental Spirits") 4 else 6) else 1
                 val id = db.insertOrThrow("games", null, ContentValues().apply {
                     put("distillery_name", name)
                     put("player_name", "Independent rival")
                     put("year", current.year)
                     put("quarter", current.quarter)
-                    put("cash", STARTING_CASH * (index + 1))
+                    put("cash", if (large) size * 2_000_000.0 else 250_000.0 + index * 75_000.0)
                     put("parent_id", gameId)
                     put("started_turn", current.startedTurn)
+                    put("market_size", size)
                 })
-                addWarehouse(id, "$name Rickhouse", 100)
+                addWarehouse(id, "$name Rickhouse", if (large) 1_000 else 100)
                 val warehouse = warehouses(id).single()
                 repeat(3) { batch ->
-                    addBatch(id, warehouse.id, "$name Reserve ${batch + 1}", 3, spiritTypes[index], ProductionGrade.SELECT)
+                    addBatch(id, warehouse.id, "$name Reserve ${batch + 1}", if (large) size * 6 else 3, spiritTypes[index % spiritTypes.size], ProductionGrade.SELECT)
                     val produced = batches(id).last()
                     val age = listOf(12, 36, 60)[batch]
                     db.execSQL("UPDATE batches SET age_months = ? WHERE id = ?", arrayOf<Any>(age, produced.id))
@@ -687,7 +759,8 @@ class GameDatabase(
                 val oldest = batches(id).maxBy { it.ageMonths }
                 releaseBatch(id, oldest.id)
             }
-            recordEvent(db, current, "Four independent distilleries now compete in your market.")
+            db.execSQL("UPDATE games SET world_expanded = 1 WHERE id = ?", arrayOf(gameId))
+            recordEvent(db, current, "Independent distilleries and major spirits groups compete in your market.")
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -723,13 +796,14 @@ class GameDatabase(
             val sales = recent.filter { it.description.startsWith("Sold ") }.sumOf { it.amount }
             val profit = recent.filter { !it.description.startsWith("Built ") &&
                 !it.description.startsWith("Acquired ") && it.description != "Emergency funding" &&
-                it.description != "Funding repayment" && !it.description.startsWith("Safety:") }.sumOf { it.amount }
+                it.description != "Funding repayment" && it.description != "Bank loan" && !it.description.startsWith("Safety:") }.sumOf { it.amount }
             val reputation = if (releases.isEmpty()) 0 else releases.map { it.quality }.average().toInt()
             val liability = warehouses.sumOf { maintenanceCost(it.capacity) * (100 - it.condition) / 100 }
             val debt = businessState(company.id).debt
-            Standing(company, company.cash + assets - liability - debt, profit, sales, reputation, assets,
-                roundedPrice(maxOf(10_000.0, assets * 1.25 + maxOf(0.0, profit) * 2)), stock.sumOf { it.barrels },
-                releases.sumOf { it.inventory.toLong() }, quarterlyOperatingCost(company.id), liability, debt)
+            val brandValue = recipes(company.id).sumOf { it.popularity * suggestedPrice(75, it.proof) * 2.0 }
+            Standing(company, company.cash + assets + brandValue - liability - debt, profit, sales, reputation, assets,
+                roundedPrice(maxOf(10_000.0, assets * 1.25 + maxOf(0.0, profit) * 2 + brandValue)), stock.sumOf { it.barrels },
+                releases.sumOf { it.inventory.toLong() }, quarterlyOperatingCost(company.id), liability, debt, brandValue)
         }.sortedByDescending { it.netWorth }
     }
 
@@ -845,9 +919,11 @@ class GameDatabase(
         try {
             ensureWorld(gameId)
             val current = game(gameId) ?: error("Saved game was not found.")
+            require(businessState(gameId).outcome.isEmpty()) { "This game is over." }
             val rivals = rivalGames(gameId)
             val quarter = current.quarter % 4 + 1
-            val shared = spiritTypes.associateWith { marketCapacity(it, quarter, false) * (rivals.size + marketReach(gameId)) * 3 / 4 }.toMutableMap()
+            val totalReach = marketReach(gameId) + rivals.sumOf { marketReach(it.id) }
+            val shared = spiritTypes.associateWith { marketCapacity(it, quarter, false) * totalReach * 3 / 4 }.toMutableMap()
             val companies = (listOf(current) + rivals).let { list ->
                 val offset = (competitionTurn(current.year, current.quarter) % list.size).toInt()
                 list.drop(offset) + list.take(offset)
@@ -916,13 +992,21 @@ class GameDatabase(
                 releases(gameId).filter { it.type == type && it.inventory > 0 }.forEach { release ->
                     val sold = minOf(release.inventory, marketRemaining,
                         quarterlyDemand(release.quality, release.proof, release.price, marketFactor(type, quarter) * state.demandFactor(type),
-                            release.special, current.campaignActive, release.awardActive))
+                            release.special, current.campaignActive, release.awardActive, release.inheritedPopularity))
                     if (sold > 0) {
                         marketRemaining -= sold
                         shared[type] = shared.getValue(type) - sold
                         val proceeds = sold * release.price
                         db.execSQL("UPDATE releases SET inventory = inventory - ?, revenue = revenue + ? WHERE id = ?",
                             arrayOf<Any>(sold, proceeds, release.id))
+                        if (sold >= 20) {
+                            val priceRatio = suggestedPrice(release.quality, release.proof, release.special) / release.price
+                            val factors = marketFactor(type, quarter) * state.demandFactor(type) * priceRatio * priceRatio *
+                                (if (release.special) 1.25 else 1.0) * (if (current.campaignActive) 1.5 else 1.0) *
+                                (if (release.awardActive) 1.5 else 1.0)
+                            db.execSQL("UPDATE releases SET peak_popularity = MAX(peak_popularity, ?) WHERE id = ?",
+                                arrayOf<Any>(minOf(150.0, sold / factors * 1.25), release.id))
+                        }
                         db.execSQL("UPDATE games SET cash = cash + ? WHERE id = ?", arrayOf<Any>(proceeds, gameId))
                         recordTransaction(db, current.copy(quarter = quarter, year = year), "Sold $sold cases of ${release.name}", proceeds)
                         val distribution = sold * DISTRIBUTION_COST_PER_CASE
@@ -968,6 +1052,13 @@ class GameDatabase(
                 demand_quarters = MAX(0, demand_quarters - 1),
                 cost_quarters = MAX(0, cost_quarters - 1), weather_quarters = MAX(0, weather_quarters - 1)
                 WHERE game_id = ?""", arrayOf(gameId))
+            if (current.parentId == null) {
+                val finalCash = (game(gameId) ?: error("Saved game disappeared.")).cash
+                val negative = if (finalCash < 0) state.negativeQuarters + 1 else 0
+                db.execSQL("UPDATE business SET negative_quarters = ?, outcome = ? WHERE game_id = ?",
+                    arrayOf<Any>(negative, if (negative >= 3) "Insolvent after three consecutive negative quarters" else "", gameId))
+                if (negative >= 3) recordEvent(db, current.copy(year = year, quarter = quarter), "Insolvency: three consecutive negative quarters. Your game has ended.")
+            }
             db.setTransactionSuccessful()
             return game(gameId) ?: error("Saved game $gameId disappeared")
         } finally {
@@ -986,10 +1077,12 @@ class GameDatabase(
         if (isNull(getColumnIndexOrThrow("parent_id"))) null else getLong(getColumnIndexOrThrow("parent_id")),
         getInt(getColumnIndexOrThrow("acquired")) != 0,
         getLong(getColumnIndexOrThrow("started_turn")),
+        getInt(getColumnIndexOrThrow("market_size")),
     )
 
     companion object {
-        const val STARTING_CASH = 100_000.0
+        const val STARTING_CASH = 250_000.0
+        const val EMERGENCY_CASH = 100_000.0
         const val PRODUCTION_COST = 2_000.0
         const val BARREL_COST = 100.0
     }

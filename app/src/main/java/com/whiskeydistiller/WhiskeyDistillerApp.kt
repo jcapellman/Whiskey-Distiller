@@ -162,26 +162,38 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                         Text("This saved game is no longer available.")
                         OutlinedButton(onClick = ::back) { Text("Return") }
                     } else {
-                        DashboardScreen(
-                            game = game,
-                            storageCost = database.quarterlyOperatingCost(game.id),
-                            standings = database.standings(game.id),
-                            business = database.businessState(game.id),
-                            onWarehouses = { navigate(Screen.WAREHOUSES) },
-                            onBatches = { navigate(Screen.BATCHES) },
-                            onMarketing = { navigate(Screen.MARKETING) },
-                            onCompetitions = { navigate(Screen.COMPETITIONS) },
-                            onIndustry = { navigate(Screen.INDUSTRY) },
-                            onLineages = { navigate(Screen.LINEAGES) },
-                            onEvents = { navigate(Screen.EVENTS) },
-                            onFinancials = { navigate(Screen.FINANCIALS) },
-                            onSave = { navigate(Screen.SAVE) },
-                            onOptions = { navigate(Screen.OPTIONS) },
-                            onNextTurn = {
-                                database.nextTurn(game.id)
-                                revision++
-                            },
-                        )
+                        val business = database.businessState(game.id)
+                        if (business.outcome.isNotEmpty()) {
+                            InfoCard("Game over", business.outcome)
+                            ActionButton("Return to main menu", {
+                                gameId = null
+                                screens.clear()
+                                navigate(Screen.HOME)
+                            })
+                        } else {
+                            DashboardScreen(
+                                game = game,
+                                storageCost = database.quarterlyOperatingCost(game.id),
+                                standings = database.standings(game.id),
+                                business = business,
+                                buyout = database.buyoutOffer(game.id),
+                                onWarehouses = { navigate(Screen.WAREHOUSES) },
+                                onBatches = { navigate(Screen.BATCHES) },
+                                onMarketing = { navigate(Screen.MARKETING) },
+                                onCompetitions = { navigate(Screen.COMPETITIONS) },
+                                onIndustry = { navigate(Screen.INDUSTRY) },
+                                onLineages = { navigate(Screen.LINEAGES) },
+                                onEvents = { navigate(Screen.EVENTS) },
+                                onFinancials = { navigate(Screen.FINANCIALS) },
+                                onSave = { navigate(Screen.SAVE) },
+                                onOptions = { navigate(Screen.OPTIONS) },
+                                onNextTurn = {
+                                    database.nextTurn(game.id)
+                                    revision++
+                                },
+                                onAcceptBuyout = { buyer -> database.acceptBuyout(game.id, buyer.game.id); revision++ },
+                            )
+                        }
                     }
                 }
                 Screen.WAREHOUSES -> game?.let {
@@ -258,10 +270,9 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                 }
                 Screen.EVENTS -> game?.let { EventScreen(database.events(it.id)) }
                 Screen.FINANCIALS -> game?.let {
-                    FinancialScreen(database.ledger(it.id), database.businessState(it.id).debt, it.cash) {
-                        database.repayFunding(it.id)
-                        revision++
-                    }
+                    FinancialScreen(database.ledger(it.id), database.businessState(it.id).debt, it.cash,
+                        onRepay = { database.repayFunding(it.id); revision++ },
+                        onLoan = { amount -> database.takeLoan(it.id, amount); revision++ })
                 }
                 Screen.SAVE -> SaveScreen(game)
                 Screen.OPTIONS -> OptionsScreen()
@@ -348,6 +359,7 @@ private fun DashboardScreen(
     storageCost: Double,
     standings: List<Standing>,
     business: BusinessState,
+    buyout: Standing?,
     onWarehouses: () -> Unit,
     onBatches: () -> Unit,
     onMarketing: () -> Unit,
@@ -359,7 +371,9 @@ private fun DashboardScreen(
     onSave: () -> Unit,
     onOptions: () -> Unit,
     onNextTurn: () -> Unit,
+    onAcceptBuyout: (Standing) -> Unit,
 ) {
+    var confirmBuyout by remember { mutableStateOf(false) }
     Box(contentAlignment = Alignment.BottomStart) {
         DistilleryArtwork(height = 180.dp)
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -397,6 +411,23 @@ private fun DashboardScreen(
         NavigationTile("Warehouses", "Store and age barrels", onWarehouses, Modifier.weight(1f))
         NavigationTile("Batches", "Craft and bottle spirits", onBatches, Modifier.weight(1f))
     }
+    ActionButton("Advance to Next Quarter  →", onNextTurn)
+    Text("Next quarter: operating costs ${money(storageCost)}; sales may offset costs. Risks can change this forecast.")
+    if (business.negativeQuarters > 0) Text(
+        "${business.negativeQuarters} consecutive negative quarters. Three ends the game; loans are available in Financials.",
+        color = MaterialTheme.colorScheme.error,
+    )
+    if (buyout != null) {
+        InfoCard("Buyout offer", "${buyout.game.distilleryName} offers ${money(player.acquisitionPrice)} for your distillery. Accepting ends the game.")
+        OutlinedButton(onClick = { confirmBuyout = true }) { Text("Review buyout offer") }
+        if (confirmBuyout) AlertDialog(
+            onDismissRequest = { confirmBuyout = false },
+            title = { Text("Sell your distillery?") },
+            text = { Text("Accept ${buyout.game.distilleryName}'s ${money(player.acquisitionPrice)} offer and end this game?") },
+            confirmButton = { TextButton(onClick = { confirmBuyout = false; onAcceptBuyout(buyout) }) { Text("Sell and end game") } },
+            dismissButton = { TextButton(onClick = { confirmBuyout = false }) { Text("Keep playing") } },
+        )
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         NavigationTile("Events", "Quarterly updates", onEvents, Modifier.weight(1f))
         NavigationTile("Financials", "Review your books", onFinancials, Modifier.weight(1f))
@@ -420,7 +451,6 @@ private fun DashboardScreen(
     if (game.cash < storageCost) {
         Text("Operating costs exceed your cash. Bottled sales may offset them; otherwise you will be in debt.", color = MaterialTheme.colorScheme.error)
     }
-    ActionButton("Advance to Next Quarter  →", onNextTurn)
 }
 
 @Composable
@@ -506,7 +536,7 @@ private fun BatchScreen(
         if (cash < GameDatabase.PRODUCTION_COST) Text("Bottle a batch and advance a quarter to earn sales for production.")
     }
     if (cash < GameDatabase.PRODUCTION_COST && batches.isEmpty() && releases.none { it.inventory > 0 }) {
-        InfoCard("Out of working capital?", "Emergency funding restores cash to ${money(GameDatabase.STARTING_CASH)} as debt. It costs 1% interest per quarter and reduces net worth.")
+        InfoCard("Out of working capital?", "Emergency funding restores cash to ${money(GameDatabase.EMERGENCY_CASH)} as debt. It costs 1% interest per quarter and reduces net worth.")
         OutlinedButton(onClick = { confirmingFunding = true }) { Text("Request emergency funding") }
     }
     if (batches.isEmpty()) InfoCard("No batches in production.")
@@ -580,7 +610,7 @@ private fun BatchScreen(
                 if (release.awardActive) Text("AWARD BOOST NEXT QUARTER", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Text("${release.inventory} cases remaining · ${money(release.price)} per case · earned ${money(release.revenue)}")
                 if (release.inventory > 0) {
-                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1) * business.demandFactor(release.type), release.special, campaignActive, release.awardActive)
+                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1) * business.demandFactor(release.type), release.special, campaignActive, release.awardActive, release.inheritedPopularity)
                     Text("Next-quarter demand: up to ${minOf(release.inventory, demand)} cases before shared market limits.")
                     val suggested = suggestedPrice(release.quality, release.proof, release.special)
                     PriceChoices(release.price, suggested) { tier -> onPrice(release, tierPrice(suggested, tier)) }
@@ -594,7 +624,7 @@ private fun BatchScreen(
         AlertDialog(
             onDismissRequest = { confirmingFunding = false },
             title = { Text("Request emergency funding?") },
-            text = { Text("Your cash will be restored to ${money(GameDatabase.STARTING_CASH)} as a loan. Interest is 1% per quarter. Repay it from Financials.") },
+            text = { Text("Your cash will be restored to ${money(GameDatabase.EMERGENCY_CASH)} as a loan. Interest is 1% per quarter. Repay it from Financials.") },
             confirmButton = { TextButton(onClick = { onFunding(); confirmingFunding = false }) { Text("Request funding") } },
             dismissButton = { TextButton(onClick = { confirmingFunding = false }) { Text("Cancel") } },
         )
@@ -824,7 +854,11 @@ private fun EventScreen(events: List<GameEvent>) {
 }
 
 @Composable
-private fun FinancialScreen(entries: List<LedgerEntry>, debt: Double, cash: Double, onRepay: () -> Unit) {
+private fun FinancialScreen(entries: List<LedgerEntry>, debt: Double, cash: Double, onRepay: () -> Unit, onLoan: (Double) -> Unit) {
+    InfoCard("Bank credit", "Borrow up to ${money(LOAN_LIMIT)} total, including emergency funding. Interest is 1% per quarter; repay the full balance when affordable.")
+    listOf(50_000.0, 100_000.0, 250_000.0).forEach { amount ->
+        OutlinedButton(onClick = { onLoan(amount) }, enabled = debt + amount <= LOAN_LIMIT) { Text("Borrow ${money(amount)}") }
+    }
     if (debt > 0) {
         InfoCard("Funding debt", "${money(debt)} outstanding · ${money(debt * 0.01)} quarterly interest")
         OutlinedButton(onClick = onRepay, enabled = cash >= debt) { Text("Repay funding") }
