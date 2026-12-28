@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import kotlin.random.Random
 
 data class Game(
     val id: Long,
@@ -29,13 +30,18 @@ data class Batch(
     val barrels: Int,
     val ageMonths: Int,
     val type: String,
-)
+    val baseQuality: Int,
+    val productionGrade: ProductionGrade,
+    val cask: Cask,
+) {
+    val quality: Int get() = spiritQuality(baseQuality, ageMonths, type, cask)
+}
 
 data class GameEvent(val date: String, val description: String)
 data class LedgerEntry(val description: String, val amount: Double, val date: String)
 
 class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.db") :
-    SQLiteOpenHelper(context.applicationContext, databaseName, null, 1) {
+    SQLiteOpenHelper(context.applicationContext, databaseName, null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -64,7 +70,10 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 name TEXT NOT NULL,
                 barrels INTEGER NOT NULL,
                 age_months INTEGER NOT NULL,
-                type TEXT NOT NULL
+                type TEXT NOT NULL,
+                base_quality INTEGER NOT NULL,
+                production_grade TEXT NOT NULL,
+                cask TEXT NOT NULL
             )""",
         )
         db.execSQL(
@@ -84,9 +93,33 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 amount REAL NOT NULL
             )""",
         )
+        createReleases(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE batches ADD COLUMN base_quality INTEGER NOT NULL DEFAULT 40")
+            db.execSQL("ALTER TABLE batches ADD COLUMN production_grade TEXT NOT NULL DEFAULT 'STANDARD'")
+            db.execSQL("ALTER TABLE batches ADD COLUMN cask TEXT NOT NULL DEFAULT 'FRESH_OAK'")
+            createReleases(db)
+        }
+    }
+
+    private fun createReleases(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE releases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                quality INTEGER NOT NULL,
+                proof INTEGER NOT NULL,
+                inventory INTEGER NOT NULL,
+                price REAL NOT NULL,
+                revenue REAL NOT NULL DEFAULT 0
+            )""",
+        )
+    }
 
     fun createGame(distilleryName: String, playerName: String): Long {
         val now = java.util.Calendar.getInstance()
@@ -148,7 +181,8 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
     }
 
     fun batches(gameId: Long): List<Batch> = readableDatabase.rawQuery(
-        """SELECT b.id, b.warehouse_id, w.name, b.name, b.barrels, b.age_months, b.type
+        """SELECT b.id, b.warehouse_id, w.name, b.name, b.barrels, b.age_months, b.type,
+                  b.base_quality, b.production_grade, b.cask
            FROM batches b JOIN warehouses w ON w.id = b.warehouse_id
            WHERE b.game_id = ? ORDER BY b.name COLLATE NOCASE""",
         arrayOf(gameId.toString()),
@@ -164,13 +198,24 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                         cursor.getInt(4),
                         cursor.getInt(5),
                         cursor.getString(6),
+                        cursor.getInt(7),
+                        ProductionGrade.valueOf(cursor.getString(8)),
+                        Cask.valueOf(cursor.getString(9)),
                     ),
                 )
             }
         }
     }
 
-    fun addBatch(gameId: Long, warehouseId: Long, name: String, barrels: Int, type: String) {
+    fun addBatch(
+        gameId: Long,
+        warehouseId: Long,
+        name: String,
+        barrels: Int,
+        type: String,
+        grade: ProductionGrade = ProductionGrade.STANDARD,
+        cask: Cask = Cask.FRESH_OAK,
+    ) {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -180,7 +225,8 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
             require(name.isNotBlank() && barrels > 0 && barrels <= warehouse.capacity - warehouse.barrelsStored) {
                 "The batch exceeds the remaining warehouse capacity or has an invalid name."
             }
-            val cost = barrels * PRODUCTION_COST
+            require(type in spiritTypes) { "Choose a supported spirit type." }
+            val cost = barrels * grade.cost
             require(current.cash >= cost) { "Not enough cash to produce this batch." }
             db.insertOrThrow(
                 "batches",
@@ -192,6 +238,9 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                     put("barrels", barrels)
                     put("age_months", 0)
                     put("type", type)
+                    put("base_quality", grade.quality + Random.nextInt(-5, 6))
+                    put("production_grade", grade.name)
+                    put("cask", cask.name)
                 },
             )
             db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf<Any>(cost, gameId))
@@ -202,20 +251,56 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
         }
     }
 
-    fun releaseBatch(gameId: Long, batchId: Long) {
+    fun releaseBatch(gameId: Long, batchId: Long, proof: Int = 100, price: Double? = null) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val current = game(gameId) ?: error("Saved game $gameId was not found")
             val batch = batches(gameId).firstOrNull { it.id == batchId }
                 ?: error("Batch $batchId was not found")
-            val proceeds = releaseValue(batch.barrels, batch.ageMonths)
+            val inventory = bottleYield(batch.barrels, proof)
+            val quality = bottledQuality(batch.quality, batch.ageMonths, proof)
+            val requestedPrice = price ?: suggestedPrice(quality, proof)
+            require(requestedPrice.isFinite() && requestedPrice in 1.0..100.0) { "Case price must be between $1 and $100." }
+            val casePrice = roundedPrice(requestedPrice)
+            db.insertOrThrow("releases", null, ContentValues().apply {
+                put("game_id", gameId)
+                put("name", batch.name)
+                put("type", batch.type)
+                put("quality", quality)
+                put("proof", proof)
+                put("inventory", inventory)
+                put("price", casePrice)
+            })
             check(db.delete("batches", "id = ? AND game_id = ?", arrayOf(batchId.toString(), gameId.toString())) == 1)
-            db.execSQL("UPDATE games SET cash = cash + ? WHERE id = ?", arrayOf<Any>(proceeds, gameId))
-            recordTransaction(db, current, "Released ${batch.name}", proceeds)
+            db.insertOrThrow("events", null, ContentValues().apply {
+                put("game_id", gameId)
+                put("date", "${current.quarter}-${current.year}")
+                put("description", "Bottled ${batch.name}: $inventory cases, quality $quality/100, $proof proof. Sales begin next quarter.")
+            })
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    fun releases(gameId: Long): List<BottledRelease> = readableDatabase.rawQuery(
+        "SELECT id, name, type, quality, proof, inventory, price, revenue FROM releases WHERE game_id = ? ORDER BY id",
+        arrayOf(gameId.toString()),
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(
+                BottledRelease(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getInt(3),
+                    cursor.getInt(4), cursor.getInt(5), cursor.getDouble(6), cursor.getDouble(7)),
+            )
+        }
+    }
+
+    fun priceRelease(gameId: Long, releaseId: Long, price: Double) {
+        require(price.isFinite() && price in 1.0..100.0) { "Case price must be between $1 and $100." }
+        check(writableDatabase.update("releases", ContentValues().apply { put("price", roundedPrice(price)) },
+            "id = ? AND game_id = ?", arrayOf(releaseId.toString(), gameId.toString())) == 1) {
+            "Release $releaseId was not found."
         }
     }
 
@@ -224,8 +309,9 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
         db.beginTransaction()
         try {
             val current = game(gameId) ?: error("Saved game $gameId was not found")
-            require(current.cash < PRODUCTION_COST && batches(gameId).isEmpty()) {
-                "Emergency funding is only available when you cannot produce or release a batch."
+            require(current.cash < PRODUCTION_COST && batches(gameId).isEmpty() &&
+                releases(gameId).none { it.inventory > 0 }) {
+                "Emergency funding is only available when no batches or bottled inventory remain."
             }
             val amount = STARTING_CASH - current.cash
             db.execSQL("UPDATE games SET cash = ? WHERE id = ?", arrayOf<Any>(STARTING_CASH, gameId))
@@ -306,6 +392,22 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 "id = ?",
                 arrayOf(gameId.toString()),
             )
+            // Oldest releases fill a shared seasonal market; splitting batches cannot create demand.
+            spiritTypes.forEach { type ->
+                var marketRemaining = if (marketFactor(type, quarter) > 1) 24 else 16
+                releases(gameId).filter { it.type == type && it.inventory > 0 }.forEach { release ->
+                    val sold = minOf(release.inventory, marketRemaining,
+                        quarterlyDemand(release.quality, release.proof, release.price, marketFactor(type, quarter)))
+                    if (sold > 0) {
+                        marketRemaining -= sold
+                        val proceeds = sold * release.price
+                        db.execSQL("UPDATE releases SET inventory = inventory - ?, revenue = revenue + ? WHERE id = ?",
+                            arrayOf<Any>(sold, proceeds, release.id))
+                        db.execSQL("UPDATE games SET cash = cash + ? WHERE id = ?", arrayOf<Any>(proceeds, gameId))
+                        recordTransaction(db, current.copy(quarter = quarter, year = year), "Sold $sold cases of ${release.name}", proceeds)
+                    }
+                }
+            }
             if (cost > 0) {
                 db.insertOrThrow(
                     "ledger",
@@ -347,12 +449,7 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
         const val STARTING_CASH = 100.0
         const val PRODUCTION_COST = 20.0
         const val BARREL_COST = 10.0
-        const val RELEASE_BASE = 30.0
-        const val RELEASE_PER_QUARTER = 15.0
     }
 }
-
-fun releaseValue(barrels: Int, ageMonths: Int): Double =
-    barrels * (GameDatabase.RELEASE_BASE + (ageMonths / 3) * GameDatabase.RELEASE_PER_QUARTER)
 
 fun money(amount: Double): String = "$" + "%,.2f".format(java.util.Locale.US, amount)
