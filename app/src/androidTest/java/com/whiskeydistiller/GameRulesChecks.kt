@@ -1,5 +1,7 @@
 package com.whiskeydistiller
 
+import kotlin.math.pow
+
 object GameRulesChecks {
     @JvmStatic
     fun main(args: Array<String>) {
@@ -34,6 +36,8 @@ object GameRulesChecks {
         check(runCatching { quarterlyDemand(mature, 100, Double.NaN, 1.0) }.isFailure)
         check(runCatching { quarterlyDemand(mature, 100, -1.0, 1.0) }.isFailure)
         check(quarterlyDemand(1, 80, 10_000.0, 0.85) == 0)
+        check(quarterlyDemand(1, 80, suggestedPrice(1, 80), 0.85) > 0)
+        check(quarterlyDemand(1, 80, tierPrice(suggestedPrice(1, 80), PriceTier.VALUE), 0.85) > 0)
         check(!specialReleaseEligible(59, 70) && !specialReleaseEligible(60, 69))
         check(specialReleaseEligible(60, 70))
         val specialPrice = suggestedPrice(80, 100, special = true)
@@ -56,9 +60,17 @@ object GameRulesChecks {
         // Maturation can pay for storage, but indefinite aging cannot be a money printer.
         fun netValue(months: Int): Double {
             val quality = spiritQuality(55, months, "BOURBON", Cask.FRESH_OAK)
-            return bottleYield(1, 100) * suggestedPrice(quality, 100) - ProductionGrade.SELECT.cost - months / 3 * 100
+            val cases = maturedYield(1, 100, months, "BOURBON", 1.0)
+            return cases * (suggestedPrice(quality, 100) - DISTRIBUTION_COST_PER_CASE) - ProductionGrade.SELECT.cost - months / 3 * 100
         }
         check(netValue(72) > netValue(0))
         check(netValue(96) < netValue(72))
+        check(netValue(72) > 0)
+        check(maturedYield(1, 100, 60, "BOURBON", 1.0) < bottleYield(1, 100))
+        check(maturedYield(1, 100, 60, "SCOTCH", 1.0) > maturedYield(1, 100, 60, "BOURBON", 1.0))
+        check(maturedYield(1, 100, 60, "BOURBON", 0.5) < maturedYield(1, 100, 60, "BOURBON", 1.0))
+        BusinessRisk.entries.forEach { risk ->
+            check(kotlin.math.abs(1 - (1 - quarterlyChance(risk.annualChance)).pow(4.0) - risk.annualChance) < 0.00001)
+        }
     }
 }

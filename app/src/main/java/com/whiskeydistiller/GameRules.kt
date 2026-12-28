@@ -40,6 +40,8 @@ data class BottledRelease(
     val special: Boolean,
     val awardActive: Boolean,
     val lastCompetitionTurn: Long,
+    val recipeId: Long? = null,
+    val edition: Int = 1,
 )
 
 fun competitionChance(quality: Int): Int {
@@ -89,9 +91,13 @@ fun specialReleaseEligible(ageMonths: Int, quality: Int): Boolean =
     ageMonths >= SPECIAL_RELEASE_MIN_MONTHS && quality >= SPECIAL_RELEASE_MIN_QUALITY
 
 fun suggestedPrice(quality: Int, proof: Int, special: Boolean = false): Double =
-    roundedPrice((600.0 + quality * 22.0) * proof / 100 * if (special) 1.25 else 1.0)
+    roundedPrice(((100.0 + quality * 2.0 + (quality - 50).coerceAtLeast(0).toDouble().pow(2) * 0.3) *
+        proof / 100 * if (special) 1.25 else 1.0).coerceAtLeast(100.0))
 
 fun roundedPrice(amount: Double): Double = round(amount * 100) / 100
+
+fun tierPrice(suggested: Double, tier: PriceTier): Double =
+    roundedPrice((suggested * tier.multiplier).coerceIn(100.0, 10_000.0))
 
 fun marketFactor(type: String, quarter: Int): Double {
     require(type in spiritTypes && quarter in 1..4)

@@ -52,6 +52,8 @@ private enum class Screen(val title: String) {
     BATCHES("Batch Management"),
     MARKETING("Marketing"),
     COMPETITIONS("Competitions"),
+    INDUSTRY("Industry standings"),
+    LINEAGES("Release lineages"),
     EVENTS("Events"),
     FINANCIALS("Financials"),
     SAVE("Save Game"),
@@ -67,6 +69,8 @@ private fun Screen.artwork(): Artwork = when (this) {
     Screen.BATCHES -> Artwork.BATCH
     Screen.MARKETING -> Artwork.MARKETING
     Screen.COMPETITIONS -> Artwork.COMPETITION
+    Screen.INDUSTRY -> Artwork.FINANCIALS
+    Screen.LINEAGES -> Artwork.BATCH
     Screen.EVENTS -> Artwork.EVENTS
     Screen.FINANCIALS -> Artwork.FINANCIALS
     Screen.OPTIONS -> Artwork.SETTINGS
@@ -160,11 +164,15 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                     } else {
                         DashboardScreen(
                             game = game,
-                            storageCost = database.batches(game.id).sumOf { it.barrels.toDouble() } * GameDatabase.BARREL_COST,
+                            storageCost = database.quarterlyOperatingCost(game.id),
+                            standings = database.standings(game.id),
+                            business = database.businessState(game.id),
                             onWarehouses = { navigate(Screen.WAREHOUSES) },
                             onBatches = { navigate(Screen.BATCHES) },
                             onMarketing = { navigate(Screen.MARKETING) },
                             onCompetitions = { navigate(Screen.COMPETITIONS) },
+                            onIndustry = { navigate(Screen.INDUSTRY) },
+                            onLineages = { navigate(Screen.LINEAGES) },
                             onEvents = { navigate(Screen.EVENTS) },
                             onFinancials = { navigate(Screen.FINANCIALS) },
                             onSave = { navigate(Screen.SAVE) },
@@ -179,6 +187,11 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                 Screen.WAREHOUSES -> game?.let {
                     WarehouseScreen(
                         warehouses = database.warehouses(it.id),
+                        cash = it.cash,
+                        onProtect = { warehouse, action ->
+                            database.protectWarehouse(it.id, warehouse.id, action)
+                            revision++
+                        },
                         onAdd = { name, capacity ->
                             database.addWarehouse(it.id, name, capacity)
                             revision++
@@ -193,6 +206,9 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                         cash = it.cash,
                         quarter = it.quarter,
                         campaignActive = it.campaignActive,
+                        business = database.businessState(it.id),
+                        recipes = database.recipes(it.id),
+                        onRetire = { batch -> database.retireBatch(it.id, batch.id); revision++ },
                         onAdd = { warehouse, name, barrels, type, grade, cask ->
                             database.addBatch(it.id, warehouse.id, name, barrels, type, grade, cask)
                             revision++
@@ -224,8 +240,29 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                         won
                     }
                 }
+                Screen.INDUSTRY -> game?.let {
+                    val standings = database.standings(it.id)
+                    IndustryScreen(it, standings,
+                        standings.associate { company -> company.game.id to database.warehouses(company.game.id) },
+                        standings.associate { company -> company.game.id to database.batches(company.game.id) }) { rival ->
+                        database.acquireRival(it.id, rival.game.id)
+                        revision++
+                    }
+                }
+                Screen.LINEAGES -> game?.let {
+                    LineageScreen(database.recipes(it.id), database.warehouses(it.id), it.cash,
+                        database.businessState(it.id).productionFactor) { recipe, warehouse, barrels ->
+                        database.repeatRecipe(it.id, recipe.id, warehouse.id, barrels)
+                        revision++
+                    }
+                }
                 Screen.EVENTS -> game?.let { EventScreen(database.events(it.id)) }
-                Screen.FINANCIALS -> game?.let { FinancialScreen(database.ledger(it.id)) }
+                Screen.FINANCIALS -> game?.let {
+                    FinancialScreen(database.ledger(it.id), database.businessState(it.id).debt, it.cash) {
+                        database.repayFunding(it.id)
+                        revision++
+                    }
+                }
                 Screen.SAVE -> SaveScreen(game)
                 Screen.OPTIONS -> OptionsScreen()
                 Screen.ABOUT -> AboutScreen()
@@ -309,10 +346,14 @@ private fun LoadGameScreen(games: List<Game>, onLoad: (Game) -> Unit) {
 private fun DashboardScreen(
     game: Game,
     storageCost: Double,
+    standings: List<Standing>,
+    business: BusinessState,
     onWarehouses: () -> Unit,
     onBatches: () -> Unit,
     onMarketing: () -> Unit,
     onCompetitions: () -> Unit,
+    onIndustry: () -> Unit,
+    onLineages: () -> Unit,
     onEvents: () -> Unit,
     onFinancials: () -> Unit,
     onSave: () -> Unit,
@@ -347,6 +388,10 @@ private fun DashboardScreen(
         StatCard("AVAILABLE CASH", money(game.cash), Modifier.weight(1f))
         StatCard("CURRENT SEASON", "Q${game.quarter} · ${game.year}", Modifier.weight(1f))
     }
+    val player = standings.first { it.game.id == game.id }
+    val share = if (standings.sumOf { it.sales } > 0) 100 * player.sales / standings.sumOf { it.sales } else 0.0
+    InfoCard("Rank ${standings.indexOf(player) + 1} of ${standings.size}",
+        "Net worth ${money(player.netWorth)} · trailing four-quarter operating cash flow ${money(player.profit)} · sales share ${"%.1f".format(share)}% · reputation ${player.reputation}/100")
     Text("YOUR DISTILLERY", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         NavigationTile("Warehouses", "Store and age barrels", onWarehouses, Modifier.weight(1f))
@@ -360,24 +405,37 @@ private fun DashboardScreen(
         NavigationTile("Marketing", if (game.campaignActive) "Campaign scheduled" else "Promote releases", onMarketing, Modifier.weight(1f))
         NavigationTile("Competitions", "Enter for awards", onCompetitions, Modifier.weight(1f))
     }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        NavigationTile("Industry", "Compare and acquire", onIndustry, Modifier.weight(1f))
+        NavigationTile("Lineages", "Produce the next edition", onLineages, Modifier.weight(1f))
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = onOptions, modifier = Modifier.weight(1f)) { Text("Options") }
         OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f)) { Text("Save") }
     }
-    Text("Next quarter: batches age 3 months, storage costs ${money(storageCost)}, and bottled releases earn sales. Advances immediately.")
+    if (business.demandQuarters > 0) InfoCard("Changing tastes", "${business.demandType} demand is down 20% for ${business.demandQuarters} more quarters.")
+    if (business.costQuarters > 0) InfoCard("Supply shock", "Production costs are up 20% for ${business.costQuarters} more quarters.")
+    if (business.weatherQuarters > 0) InfoCard("Weather disruption", "Barrel storage is up 20% for ${business.weatherQuarters} more quarters.")
+    Text("Next quarter: batches age 3 months; operating costs ${money(storageCost)}. Sales incur ${money(DISTRIBUTION_COST_PER_CASE)} per case in distribution. Occasional risks can change this forecast. Advances immediately.")
     if (game.cash < storageCost) {
-        Text("Storage exceeds your cash. Bottled sales may offset it; otherwise you will be in debt.", color = MaterialTheme.colorScheme.error)
+        Text("Operating costs exceed your cash. Bottled sales may offset them; otherwise you will be in debt.", color = MaterialTheme.colorScheme.error)
     }
     ActionButton("Advance to Next Quarter  →", onNextTurn)
 }
 
 @Composable
-private fun WarehouseScreen(warehouses: List<Warehouse>, onAdd: (String, Int) -> Unit) {
+private fun WarehouseScreen(
+    warehouses: List<Warehouse>,
+    cash: Double,
+    onProtect: (Warehouse, String) -> Unit,
+    onAdd: (String, Int) -> Unit,
+) {
     var name by remember { mutableStateOf("") }
     var capacity by remember { mutableStateOf(50) }
     var expanded by remember { mutableStateOf(false) }
 
-    Text("Warehouses hold aging barrels. Their capacity is measured in barrels.")
+    InfoCard("Protect your stock", "Condition falls 2 points per quarter. Below 40 increases fire and structural risk; at 20 or below new batches are blocked. Safety upgrades reduce those risks and fire losses. Insurance pays 75% of emergency work and conservatively valued lost stock; premiums are quarterly.")
+    InfoCard("Occasional setbacks", "Annual game-tuning baselines: casks 15%, weather 10%, tastes 12%, supply 10%, structural damage 1%, fire 0.5%. Protection and eligibility reduce actual frequency, with two quiet quarters after an incident. These are not real-world forecasts.")
     OutlinedTextField(name, { name = it }, label = { Text("Warehouse name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
     Box {
         OutlinedButton(onClick = { expanded = true }) { Text("Capacity: $capacity barrels") }
@@ -392,15 +450,27 @@ private fun WarehouseScreen(warehouses: List<Warehouse>, onAdd: (String, Int) ->
     }
     Button(
         onClick = { onAdd(name.trim(), capacity); name = "" },
-        enabled = name.isNotBlank(),
+        enabled = name.isNotBlank() && cash >= warehouseCost(capacity),
     ) { Text("Create Warehouse") }
+    Text("Construction ${money(warehouseCost(capacity))} · overhead ${money(capacity * WAREHOUSE_OVERHEAD_PER_BARREL)} per quarter")
     Text("Your Warehouses", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     if (warehouses.isEmpty()) InfoCard("No warehouses yet.")
     warehouses.forEach {
-        InfoCard(
-            it.name,
-            "${"%,d".format(it.barrelsStored)} / ${"%,d".format(it.capacity)} barrels used",
-        )
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(it.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("${it.barrelsStored} / ${it.capacity} barrels · condition ${it.condition}/100")
+                OutlinedButton(onClick = { onProtect(it, "Repair") }, enabled = it.condition < 100 && cash >= maintenanceCost(it.capacity)) {
+                    Text("Repair: ${money(maintenanceCost(it.capacity))}")
+                }
+                OutlinedButton(onClick = { onProtect(it, "Safety") }, enabled = !it.safety && cash >= it.capacity * SAFETY_COST_PER_CAPACITY) {
+                    Text(if (it.safety) "Safety installed" else "Safety: ${money(it.capacity * SAFETY_COST_PER_CAPACITY)}")
+                }
+                OutlinedButton(onClick = { onProtect(it, "Insurance") }) {
+                    Text(if (it.insured) "Cancel insurance" else "Insure: ${money(it.capacity * INSURANCE_PER_CAPACITY)}/quarter")
+                }
+            }
+        }
     }
 }
 
@@ -412,6 +482,9 @@ private fun BatchScreen(
     cash: Double,
     quarter: Int,
     campaignActive: Boolean,
+    business: BusinessState,
+    recipes: List<ReleaseRecipe>,
+    onRetire: (Batch) -> Unit,
     onAdd: (Warehouse, String, Int, String, ProductionGrade, Cask) -> Unit,
     onRelease: (Batch, Int, Double, Boolean) -> Unit,
     onPrice: (BottledRelease, Double) -> Unit,
@@ -426,14 +499,14 @@ private fun BatchScreen(
     Text("Available cash: ${money(cash)}", fontWeight = FontWeight.Bold)
     if (warehouses.isEmpty()) {
         InfoCard("Create a warehouse before starting a batch.")
-    } else if (warehouses.none { it.barrelsStored < it.capacity }) {
-        InfoCard("All warehouses are full. Create another warehouse before starting a batch.")
+    } else if (warehouses.none { it.barrelsStored < it.capacity && it.condition > 20 }) {
+        InfoCard("No usable warehouse space. Repair a damaged warehouse or build another.")
     } else {
         Button(onClick = { dialog = true }, enabled = cash >= GameDatabase.PRODUCTION_COST) { Text("Start a Batch") }
         if (cash < GameDatabase.PRODUCTION_COST) Text("Bottle a batch and advance a quarter to earn sales for production.")
     }
     if (cash < GameDatabase.PRODUCTION_COST && batches.isEmpty() && releases.none { it.inventory > 0 }) {
-        InfoCard("Out of working capital?", "Emergency funding restores your cash to ${money(GameDatabase.STARTING_CASH)} so you can start again.")
+        InfoCard("Out of working capital?", "Emergency funding restores cash to ${money(GameDatabase.STARTING_CASH)} as debt. It costs 1% interest per quarter and reduces net worth.")
         OutlinedButton(onClick = { confirmingFunding = true }) { Text("Request emergency funding") }
     }
     if (batches.isEmpty()) InfoCard("No batches in production.")
@@ -470,18 +543,25 @@ private fun BatchScreen(
                 )
                 Text("Quality next quarter: ${spiritQuality(it.baseQuality, it.ageMonths + 3, it.type, it.cask)}/100.")
                 Text("Storage next quarter: ${money(it.barrels * GameDatabase.BARREL_COST)}")
+                Text("Remaining spirit: ${"%.1f".format(100 * remainingSpirit(it.ageMonths, it.type, it.yieldFactor))}% · ${maturedYield(it.barrels, 100, it.ageMonths, it.type, it.yieldFactor)} cases at 100 proof")
+                recipes.firstOrNull { recipe -> recipe.id == it.recipeId }?.let { recipe ->
+                    Text("Lineage: ${recipe.name}, edition ${it.edition}. Target ${recipe.targetAge} months, ${recipe.proof} proof.")
+                }
                 OutlinedButton(onClick = { releasing = it }) { Text("Bottle a release") }
+                if (maturedYield(it.barrels, 80, it.ageMonths, it.type, it.yieldFactor) == 0) {
+                    OutlinedButton(onClick = { onRetire(it) }) { Text("Retire depleted batch") }
+                }
             }
         }
     }
     if (dialog) {
-        NewBatchDialog(warehouses, cash, onDismiss = { dialog = false }) { warehouse, name, barrels, type, grade, cask ->
+        NewBatchDialog(warehouses, cash, business.productionFactor, onDismiss = { dialog = false }) { warehouse, name, barrels, type, grade, cask ->
             onAdd(warehouse, name, barrels, type, grade, cask)
             dialog = false
         }
     }
     releasing?.let { batch ->
-        BottleDialog(batch, quarter, cash, campaignActive, onDismiss = { releasing = null }) { proof, price, special ->
+        BottleDialog(batch, quarter, cash, campaignActive, recipes.firstOrNull { it.id == batch.recipeId }, business, onDismiss = { releasing = null }) { proof, price, special ->
             onRelease(batch, proof, price, special)
             releasing = null
         }
@@ -492,15 +572,18 @@ private fun BatchScreen(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(release.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                release.recipeId?.let { id ->
+                    recipes.firstOrNull { recipe -> recipe.id == id }?.let { recipe -> Text("${recipe.name} · Edition ${release.edition}") }
+                }
                 Text("${release.type} · quality ${release.quality}/100 · ${release.proof} proof")
                 if (release.special) Text("SPECIAL RELEASE", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 if (release.awardActive) Text("AWARD BOOST NEXT QUARTER", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Text("${release.inventory} cases remaining · ${money(release.price)} per case · earned ${money(release.revenue)}")
                 if (release.inventory > 0) {
-                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1), release.special, campaignActive, release.awardActive)
+                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1) * business.demandFactor(release.type), release.special, campaignActive, release.awardActive)
                     Text("Next-quarter demand: up to ${minOf(release.inventory, demand)} cases before shared market limits.")
                     val suggested = suggestedPrice(release.quality, release.proof, release.special)
-                    PriceChoices(release.price, suggested) { tier -> onPrice(release, roundedPrice(suggested * tier.multiplier)) }
+                    PriceChoices(release.price, suggested) { tier -> onPrice(release, tierPrice(suggested, tier)) }
                 } else {
                     Text("Sold out")
                 }
@@ -511,7 +594,7 @@ private fun BatchScreen(
         AlertDialog(
             onDismissRequest = { confirmingFunding = false },
             title = { Text("Request emergency funding?") },
-            text = { Text("Your cash will be restored to ${money(GameDatabase.STARTING_CASH)}. The funding will appear in your financials.") },
+            text = { Text("Your cash will be restored to ${money(GameDatabase.STARTING_CASH)} as a loan. Interest is 1% per quarter. Repay it from Financials.") },
             confirmButton = { TextButton(onClick = { onFunding(); confirmingFunding = false }) { Text("Request funding") } },
             dismissButton = { TextButton(onClick = { confirmingFunding = false }) { Text("Cancel") } },
         )
@@ -522,6 +605,7 @@ private fun BatchScreen(
 private fun NewBatchDialog(
     warehouses: List<Warehouse>,
     cash: Double,
+    productionFactor: Double,
     onDismiss: () -> Unit,
     onCreate: (Warehouse, String, Int, String, ProductionGrade, Cask) -> Unit,
 ) {
@@ -530,7 +614,7 @@ private fun NewBatchDialog(
     var type by remember { mutableStateOf("BOURBON") }
     var grade by remember { mutableStateOf(ProductionGrade.STANDARD) }
     var cask by remember { mutableStateOf(Cask.FRESH_OAK) }
-    var warehouse by remember { mutableStateOf(warehouses.first { it.barrelsStored < it.capacity }) }
+    var warehouse by remember { mutableStateOf(warehouses.first { it.barrelsStored < it.capacity && it.condition > 20 }) }
     var choosingWarehouse by remember { mutableStateOf(false) }
     var choosingType by remember { mutableStateOf(false) }
     AlertDialog(
@@ -547,8 +631,8 @@ private fun NewBatchDialog(
                 )
                 val barrels = barrelsText.toIntOrNull()
                 if (barrels != null && barrels > 0) {
-                    Text("Production: ${money(barrels * grade.cost)} · Quarterly storage: ${money(barrels * GameDatabase.BARREL_COST)}")
-                    if (barrels * grade.cost > cash) Text("Not enough cash.", color = MaterialTheme.colorScheme.error)
+                    Text("Production: ${money(barrels * grade.cost * productionFactor)} · Quarterly storage: ${money(barrels * GameDatabase.BARREL_COST)}")
+                    if (barrels * grade.cost * productionFactor > cash) Text("Not enough cash.", color = MaterialTheme.colorScheme.error)
                 }
                 ChoiceMenu("Production: ${grade.label}", ProductionGrade.entries.map { "${it.label}: ${money(it.cost)}/barrel" }) {
                     grade = ProductionGrade.entries[it]
@@ -570,7 +654,7 @@ private fun NewBatchDialog(
                             Text("Warehouse: ${warehouse.name}")
                         }
                         DropdownMenu(expanded = choosingWarehouse, onDismissRequest = { choosingWarehouse = false }) {
-                            warehouses.filter { it.barrelsStored < it.capacity }.forEach { value ->
+                            warehouses.filter { it.barrelsStored < it.capacity && it.condition > 20 }.forEach { value ->
                                 DropdownMenuItem(text = { Text(value.name) }, onClick = { warehouse = value; choosingWarehouse = false })
                             }
                         }
@@ -584,7 +668,8 @@ private fun NewBatchDialog(
                 enabled = name.isNotBlank() &&
                     (barrelsText.toIntOrNull() ?: 0) > 0 &&
                     (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) <= warehouse.capacity - warehouse.barrelsStored &&
-                    (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) * grade.cost <= cash,
+                    (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) * grade.cost * productionFactor <= cash &&
+                    warehouse.condition > 20,
             ) { Text("Create") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
@@ -607,7 +692,7 @@ private fun ChoiceMenu(label: String, choices: List<String>, onChoose: (Int) -> 
 @Composable
 private fun PriceChoices(price: Double, suggested: Double, onChoose: (PriceTier) -> Unit) {
     ChoiceMenu("Case price: ${money(price)}", PriceTier.entries.map { tier ->
-        "${tier.label}: ${money(roundedPrice(suggested * tier.multiplier))}"
+        "${tier.label}: ${money(tierPrice(suggested, tier))}"
     }) { onChoose(PriceTier.entries[it]) }
 }
 
@@ -617,18 +702,20 @@ private fun BottleDialog(
     quarter: Int,
     cash: Double,
     campaignActive: Boolean,
+    recipe: ReleaseRecipe?,
+    business: BusinessState,
     onDismiss: () -> Unit,
     onBottle: (Int, Double, Boolean) -> Unit,
 ) {
-    var proof by remember(batch.id) { mutableStateOf(100) }
+    var proof by remember(batch.id) { mutableStateOf(recipe?.proof ?: 100) }
     var priceTier by remember(batch.id) { mutableStateOf(PriceTier.STANDARD) }
     var special by remember(batch.id) { mutableStateOf(false) }
     val quality = bottledQuality(batch.quality, batch.ageMonths, proof)
     val specialCost = batch.barrels * SPECIAL_RELEASE_COST_PER_BARREL
     val eligible = specialReleaseEligible(batch.ageMonths, quality)
     val suggested = suggestedPrice(quality, proof, special)
-    val price = roundedPrice(suggested * priceTier.multiplier)
-    val inventory = bottleYield(batch.barrels, proof)
+    val price = tierPrice(suggested, priceTier)
+    val inventory = maturedYield(batch.barrels, proof, batch.ageMonths, batch.type, batch.yieldFactor)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Bottle ${batch.name}") },
@@ -647,12 +734,12 @@ private fun BottleDialog(
                 if (eligible && cash < specialCost) Text("Not enough cash for a special release.", color = MaterialTheme.colorScheme.error)
                 PriceChoices(price, suggested) { priceTier = it }
                 Text("Potential gross if sold out: ${money(inventory * price)}. Not paid upfront.")
-                val demand = quarterlyDemand(quality, proof, price, marketFactor(batch.type, quarter % 4 + 1), special, campaignActive)
+                val demand = quarterlyDemand(quality, proof, price, marketFactor(batch.type, quarter % 4 + 1) * business.demandFactor(batch.type), special, campaignActive)
                 Text("Next-quarter demand: up to ${minOf(inventory, demand)} cases before shared market limits. Lower prices sell faster.")
                 Text("Bottling removes this batch from storage and freezes its quality.")
             }
         },
-        confirmButton = { TextButton(onClick = { onBottle(proof, price, special) }) { Text("Bottle") } },
+        confirmButton = { TextButton(onClick = { onBottle(proof, price, special) }, enabled = inventory > 0) { Text("Bottle") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -737,7 +824,11 @@ private fun EventScreen(events: List<GameEvent>) {
 }
 
 @Composable
-private fun FinancialScreen(entries: List<LedgerEntry>) {
+private fun FinancialScreen(entries: List<LedgerEntry>, debt: Double, cash: Double, onRepay: () -> Unit) {
+    if (debt > 0) {
+        InfoCard("Funding debt", "${money(debt)} outstanding · ${money(debt * 0.01)} quarterly interest")
+        OutlinedButton(onClick = onRepay, enabled = cash >= debt) { Text("Repay funding") }
+    }
     if (entries.isEmpty()) InfoCard("No transactions yet. Batch storage costs will appear here.")
     entries.forEach {
         InfoCard(it.description, "${it.date}  |  ${money(it.amount)}")
