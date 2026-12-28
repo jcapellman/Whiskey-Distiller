@@ -20,10 +20,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +50,7 @@ private enum class Screen(val title: String) {
     DASHBOARD("Distillery"),
     WAREHOUSES("Warehouses"),
     BATCHES("Batch Management"),
+    MARKETING("Marketing"),
     EVENTS("Events"),
     FINANCIALS("Financials"),
     SAVE("Save Game"),
@@ -61,6 +64,7 @@ private fun Screen.artwork(): Artwork = when (this) {
     Screen.LOAD_GAME, Screen.SAVE -> Artwork.SAVE
     Screen.WAREHOUSES -> Artwork.WAREHOUSE
     Screen.BATCHES -> Artwork.BATCH
+    Screen.MARKETING -> Artwork.MARKETING
     Screen.EVENTS -> Artwork.EVENTS
     Screen.FINANCIALS -> Artwork.FINANCIALS
     Screen.OPTIONS -> Artwork.SETTINGS
@@ -157,6 +161,7 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                             storageCost = database.batches(game.id).sumOf { it.barrels.toDouble() } * GameDatabase.BARREL_COST,
                             onWarehouses = { navigate(Screen.WAREHOUSES) },
                             onBatches = { navigate(Screen.BATCHES) },
+                            onMarketing = { navigate(Screen.MARKETING) },
                             onEvents = { navigate(Screen.EVENTS) },
                             onFinancials = { navigate(Screen.FINANCIALS) },
                             onSave = { navigate(Screen.SAVE) },
@@ -184,12 +189,13 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                         releases = database.releases(it.id),
                         cash = it.cash,
                         quarter = it.quarter,
+                        campaignActive = it.campaignActive,
                         onAdd = { warehouse, name, barrels, type, grade, cask ->
                             database.addBatch(it.id, warehouse.id, name, barrels, type, grade, cask)
                             revision++
                         },
-                        onRelease = { batch, proof, price ->
-                            database.releaseBatch(it.id, batch.id, proof, price)
+                        onRelease = { batch, proof, price, special ->
+                            database.releaseBatch(it.id, batch.id, proof, price, special)
                             revision++
                         },
                         onPrice = { release, price ->
@@ -201,6 +207,12 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                             revision++
                         },
                     )
+                }
+                Screen.MARKETING -> game?.let {
+                    MarketingScreen(it, database.releases(it.id)) {
+                        database.startCampaign(it.id)
+                        revision++
+                    }
                 }
                 Screen.EVENTS -> game?.let { EventScreen(database.events(it.id)) }
                 Screen.FINANCIALS -> game?.let { FinancialScreen(database.ledger(it.id)) }
@@ -259,7 +271,7 @@ private fun HomeScreen(
 private fun NewGameScreen(onStart: (String, String) -> Unit) {
     var player by remember { mutableStateOf("") }
     var distillery by remember { mutableStateOf("") }
-    Text("Start with $100.00 and grow your whiskey business one quarter at a time.")
+    Text("Start with ${money(GameDatabase.STARTING_CASH)} and grow your whiskey business one quarter at a time.")
     OutlinedTextField(player, { player = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
     OutlinedTextField(distillery, { distillery = it }, label = { Text("Distillery name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
     ActionButton("Start Game", { onStart(player.trim(), distillery.trim()) }, enabled = player.isNotBlank() && distillery.isNotBlank())
@@ -289,6 +301,7 @@ private fun DashboardScreen(
     storageCost: Double,
     onWarehouses: () -> Unit,
     onBatches: () -> Unit,
+    onMarketing: () -> Unit,
     onEvents: () -> Unit,
     onFinancials: () -> Unit,
     onSave: () -> Unit,
@@ -332,6 +345,7 @@ private fun DashboardScreen(
         NavigationTile("Events", "Quarterly updates", onEvents, Modifier.weight(1f))
         NavigationTile("Financials", "Review your books", onFinancials, Modifier.weight(1f))
     }
+    NavigationTile("Marketing", if (game.campaignActive) "Campaign scheduled for next quarter" else "Promote your bottled releases", onMarketing, Modifier.fillMaxWidth())
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = onOptions, modifier = Modifier.weight(1f)) { Text("Options") }
         OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f)) { Text("Save") }
@@ -383,16 +397,18 @@ private fun BatchScreen(
     releases: List<BottledRelease>,
     cash: Double,
     quarter: Int,
+    campaignActive: Boolean,
     onAdd: (Warehouse, String, Int, String, ProductionGrade, Cask) -> Unit,
-    onRelease: (Batch, Int, Double) -> Unit,
+    onRelease: (Batch, Int, Double, Boolean) -> Unit,
     onPrice: (BottledRelease, Double) -> Unit,
     onFunding: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf(false) }
     var releasing by remember { mutableStateOf<Batch?>(null) }
     var confirmingFunding by remember { mutableStateOf(false) }
-    Text("Choose grain quality and cask style, then balance maturation against ${money(GameDatabase.BARREL_COST)} per barrel in quarterly storage. Fresh oak adds up to 30 quality points; refill adds up to 45, but takes longer. Bottling frees storage, but cash arrives only as cases sell.")
-    Text("Next quarter's strongest market: ${spiritTypes[quarter % 4]}. Higher prices slow sales; releases of the same spirit share a limited market.")
+    InfoCard("The art of maturation", "Choose grain quality and cask style, then balance aging against ${money(GameDatabase.BARREL_COST)} per barrel each quarter. Fresh oak adds up to 30 quality points; refill adds up to 45, but takes longer. Bottling frees storage; cash arrives as cases sell.")
+    InfoCard("Market outlook", "Next quarter's strongest market: ${spiritTypes[quarter % 4]}. Higher prices slow sales; releases of the same spirit share a limited market.")
+    if (campaignActive) InfoCard("Campaign scheduled", "Next-quarter demand forecasts include your marketing boost.")
     Text("Available cash: ${money(cash)}", fontWeight = FontWeight.Bold)
     if (warehouses.isEmpty()) {
         InfoCard("Create a warehouse before starting a batch.")
@@ -408,6 +424,8 @@ private fun BatchScreen(
     }
     if (batches.isEmpty()) InfoCard("No batches in production.")
     batches.forEach {
+        val breakdown = qualityBreakdown(it.baseQuality, it.ageMonths, it.type, it.cask)
+        val peak = peakMonths(it.type, it.cask)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -418,8 +436,25 @@ private fun BatchScreen(
                     }
                 }
                 Text("Quality: ${it.quality}/100 · ${it.productionGrade.label}", fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(
+                    progress = { it.quality / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Starting ${breakdown.base} + maturation ${breakdown.maturation} − oak ${breakdown.oakPenalty} (limited to 1–100).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Text(it.cask.label)
-                Text("Peak maturation: ${peakMonths(it.type, it.cask)} months. Quality next quarter: ${spiritQuality(it.baseQuality, it.ageMonths + 3, it.type, it.cask)}/100.")
+                Text(
+                    if (it.ageMonths < peak) {
+                        "Peak in ${peak - it.ageMonths} months ($peak months total)."
+                    } else if (it.ageMonths == peak) {
+                        "At peak maturation ($peak months). The oak penalty begins next quarter."
+                    } else {
+                        "Past peak by ${it.ageMonths - peak} months. The oak penalty rises by 1 point each quarter."
+                    },
+                )
+                Text("Quality next quarter: ${spiritQuality(it.baseQuality, it.ageMonths + 3, it.type, it.cask)}/100.")
                 Text("Storage next quarter: ${money(it.barrels * GameDatabase.BARREL_COST)}")
                 OutlinedButton(onClick = { releasing = it }) { Text("Bottle a release") }
             }
@@ -432,8 +467,8 @@ private fun BatchScreen(
         }
     }
     releasing?.let { batch ->
-        BottleDialog(batch, quarter, onDismiss = { releasing = null }) { proof, price ->
-            onRelease(batch, proof, price)
+        BottleDialog(batch, quarter, cash, campaignActive, onDismiss = { releasing = null }) { proof, price, special ->
+            onRelease(batch, proof, price, special)
             releasing = null
         }
     }
@@ -444,11 +479,12 @@ private fun BatchScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(release.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("${release.type} · quality ${release.quality}/100 · ${release.proof} proof")
+                if (release.special) Text("SPECIAL RELEASE", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Text("${release.inventory} cases remaining · ${money(release.price)} per case · earned ${money(release.revenue)}")
                 if (release.inventory > 0) {
-                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1))
+                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1), release.special, campaignActive)
                     Text("Next-quarter demand: up to ${minOf(release.inventory, demand)} cases before shared market limits.")
-                    val suggested = suggestedPrice(release.quality, release.proof)
+                    val suggested = suggestedPrice(release.quality, release.proof, release.special)
                     PriceChoices(release.price, suggested) { tier -> onPrice(release, roundedPrice(suggested * tier.multiplier)) }
                 } else {
                     Text("Sold out")
@@ -504,7 +540,7 @@ private fun NewBatchDialog(
                 }
                 Text("Starting quality: ${grade.quality - 5}–${grade.quality + 5}/100. Careful cuts cost more but improve quality. Each batch varies.")
                 ChoiceMenu(cask.label, Cask.entries.map { it.label }) { cask = Cask.entries[it] }
-                Text("Peak maturation: ${peakMonths(type, cask)} months. ${if (cask == Cask.REFILL) "+45" else "+30"} quality points at peak. Longer aging past the peak reduces quality.")
+                Text("Peak maturation: ${peakMonths(type, cask)} months. ${if (cask == Cask.REFILL) "+45" else "+30"} quality points at peak. Afterward, oak removes 1 point per quarter.")
                 Column {
                     Box {
                         OutlinedButton(onClick = { choosingType = true }) { Text("Type: $type") }
@@ -561,11 +597,22 @@ private fun PriceChoices(price: Double, suggested: Double, onChoose: (PriceTier)
 }
 
 @Composable
-private fun BottleDialog(batch: Batch, quarter: Int, onDismiss: () -> Unit, onBottle: (Int, Double) -> Unit) {
+private fun BottleDialog(
+    batch: Batch,
+    quarter: Int,
+    cash: Double,
+    campaignActive: Boolean,
+    onDismiss: () -> Unit,
+    onBottle: (Int, Double, Boolean) -> Unit,
+) {
     var proof by remember(batch.id) { mutableStateOf(100) }
     var priceTier by remember(batch.id) { mutableStateOf(PriceTier.STANDARD) }
+    var special by remember(batch.id) { mutableStateOf(false) }
     val quality = bottledQuality(batch.quality, batch.ageMonths, proof)
-    val price = roundedPrice(suggestedPrice(quality, proof) * priceTier.multiplier)
+    val specialCost = batch.barrels * SPECIAL_RELEASE_COST_PER_BARREL
+    val eligible = specialReleaseEligible(batch.ageMonths, quality)
+    val suggested = suggestedPrice(quality, proof, special)
+    val price = roundedPrice(suggested * priceTier.multiplier)
     val inventory = bottleYield(batch.barrels, proof)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -577,16 +624,45 @@ private fun BottleDialog(batch: Batch, quarter: Int, onDismiss: () -> Unit, onBo
                 }
                 Text("Higher proof yields fewer cases. Young spirit below 12 months loses 12 quality points at 120 proof.")
                 Text("Quality: $quality/100 · $inventory twelve-bottle cases")
-                PriceChoices(price, suggestedPrice(quality, proof)) { priceTier = it }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Switch(checked = special, onCheckedChange = { special = it }, enabled = eligible && cash >= specialCost)
+                    Text("Special release")
+                }
+                Text("Requires $SPECIAL_RELEASE_MIN_MONTHS months and $SPECIAL_RELEASE_MIN_QUALITY quality. Costs ${money(specialCost)}; raises suggested price by 25% and demand by 25% at the same price tier.")
+                if (eligible && cash < specialCost) Text("Not enough cash for a special release.", color = MaterialTheme.colorScheme.error)
+                PriceChoices(price, suggested) { priceTier = it }
                 Text("Potential gross if sold out: ${money(inventory * price)}. Not paid upfront.")
-                val demand = quarterlyDemand(quality, proof, price, marketFactor(batch.type, quarter % 4 + 1))
+                val demand = quarterlyDemand(quality, proof, price, marketFactor(batch.type, quarter % 4 + 1), special, campaignActive)
                 Text("Next-quarter demand: up to ${minOf(inventory, demand)} cases before shared market limits. Lower prices sell faster.")
                 Text("Bottling removes this batch from storage and freezes its quality.")
             }
         },
-        confirmButton = { TextButton(onClick = { onBottle(proof, price) }) { Text("Bottle") } },
+        confirmButton = { TextButton(onClick = { onBottle(proof, price, special) }) { Text("Bottle") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun MarketingScreen(game: Game, releases: List<BottledRelease>, onStart: () -> Unit) {
+    var confirming by remember { mutableStateOf(false) }
+    val inventory = releases.sumOf { it.inventory.toLong() }
+    InfoCard("Next-quarter campaign", "For ${money(CAMPAIGN_COST)}, increase next quarter's demand and each spirit's shared market limit by 50%. The campaign ends after that quarter; sales are not guaranteed.")
+    InfoCard("Your market", "$inventory cases available · ${money(game.cash)} cash. Releases of the same spirit share the market, oldest first.")
+    when {
+        game.campaignActive -> InfoCard("Campaign scheduled", "Your next quarter's sales forecast includes the boost.")
+        inventory == 0L -> InfoCard("No bottled inventory", "Bottle a release before scheduling a campaign.")
+        game.cash < CAMPAIGN_COST -> InfoCard("Insufficient cash", "A campaign costs ${money(CAMPAIGN_COST)}.")
+        else -> ActionButton("Schedule campaign", { confirming = true })
+    }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("Schedule marketing?") },
+            text = { Text("Spend ${money(CAMPAIGN_COST)} now to promote bottled releases next quarter?") },
+            confirmButton = { TextButton(onClick = { onStart(); confirming = false }) { Text("Schedule") } },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
