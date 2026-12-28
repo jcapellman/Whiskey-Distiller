@@ -33,6 +33,8 @@ If cash is negative at the end of three consecutive quarters, the game ends in i
 
 ## Risks and protection
 
+Management screens use compact summaries with **(i)** help buttons. Tap a help button to read the detailed rule in a scrollable dialog, then dismiss it with **Got it**, Back, or an outside tap. Cash warnings, low warehouse condition, fees, eligibility, and irreversible-action confirmations remain visible. Illustrated navigation tiles and distinct industry/lineage banners identify each screen.
+
 Events are occasional, not guaranteed each quarter. The starting annual chances are game tuning values: defective casks 15%, severe weather 10%, changing tastes 12%, supply shocks 10%, structural damage 1%, and fire 0.5%. Annual chances are converted using `1 - (1 - p)^(1/4)`. Eligibility, protection, and two quiet quarters after an incident reduce realized frequency; at most one risk is selected per company on a turn. Market and supply shocks are rolled once per player world and affect its rivals too.
 
 Defective casks lose 6% of one batch's remaining volume. Weather raises barrel storage costs 20% for two quarters. Changing tastes lowers one spirit's demand 20% for three quarters while other styles gain 5%. Supply shocks raise production costs 20% for two quarters. Structural damage loses 15% of one warehouse's aging volume; fire loses 60%, or 25% with safety upgrades. Both require emergency work and leave the building needing repair. Events and financial consequences are saved.

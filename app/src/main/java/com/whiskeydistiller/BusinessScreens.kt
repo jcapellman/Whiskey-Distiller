@@ -31,8 +31,8 @@ internal fun IndustryScreen(
     onAcquire: (Standing) -> Unit,
 ) {
     var inspecting by remember { mutableStateOf<Standing?>(null) }
-    Text("Ranked by cash plus conservatively valued stock, buildings and established brands, less maintenance liability and funding debt. Profit is operating cash flow over four quarters, not accounting profit. Sales share compares this world's active distilleries.")
-    Text("Years tracked: ${(competitionTurn(game.year, game.quarter) - game.startedTurn) / 4.0}. Older saves start tracking at the business update.")
+    HelpSummary("Industry standings", "${standings.size} companies · ranked by net worth",
+        "Rank includes cash, conservatively valued stock, buildings and brands, less maintenance and debt. Operating cash flow is not accounting profit. Sales share compares active distilleries over four quarters.\nYears tracked: ${(competitionTurn(game.year, game.quarter) - game.startedTurn) / 4.0}. Older saves begin tracking at the business update.")
     val totalSales = standings.sumOf { it.sales }
     standings.forEachIndexed { index, company ->
         Card(Modifier.fillMaxWidth()) {
@@ -43,14 +43,13 @@ internal fun IndustryScreen(
                 if (company.game.parentId != null) {
                     val profile = rivalProfiles.firstOrNull { it.key == company.game.rivalProfile }
                     profile?.let {
-                        Text("${it.strategy.label}: ${it.strategy.description}")
-                        Text("House style: ${it.type} · ${it.grade.label} · ${it.proof} proof · ${it.tier.label} pricing")
+                        HelpSummary(it.strategy.label, "${it.type} · ${it.tier.label}",
+                            "${it.strategy.description}\n${it.grade.label}, ${it.proof} proof.\nPortfolio: ${company.portfolio.joinToString { recipe -> recipe.name }}")
                     }
-                    Text("Portfolio: ${company.portfolio.joinToString { it.name }}")
                 }
                 if (company.debt > 0) Text("Funding debt ${money(company.debt)} (deducted from net worth)")
-                Text("Four-quarter operating cash flow ${money(company.profit)} · sales ${money(company.sales)}")
-                Text("Sales share ${"%.1f".format(if (totalSales > 0) 100 * company.sales / totalSales else 0.0)}% · reputation ${company.reputation}/100")
+                HelpSummary("Performance", "Sales share ${"%.1f".format(if (totalSales > 0) 100 * company.sales / totalSales else 0.0)}%",
+                    "Four-quarter operating cash flow: ${money(company.profit)}.\nSales: ${money(company.sales)}.\nReputation: ${company.reputation}/100.\nBrand value: ${money(company.brandValue)}.")
                 if (company.game.id != game.id) {
                     OutlinedButton(onClick = { inspecting = company }) { Text("Inspect acquisition: ${money(company.acquisitionPrice)}") }
                 }
@@ -100,16 +99,16 @@ internal fun LineageScreen(
     var selected by remember { mutableStateOf<ReleaseRecipe?>(null) }
     var warehouseId by remember { mutableStateOf<Long?>(null) }
     var barrels by remember { mutableStateOf("1") }
-    Text("A popular edition builds brand demand. Its next edition inherits that demand when bottled at equal or better quality; price, market conditions and available stock still affect sales. Awards do not transfer.")
+    HelpSummary("Release lineages", "Build a brand. Repeat your success.",
+        "Popular editions build brand demand. The next edition inherits a demand floor at equal or better quality. Price, market conditions and inventory still affect sales; awards do not transfer. New editions start at age zero with fresh quality variation.")
     if (recipes.isEmpty()) Text("Bottle a release to establish its lineage. Older bottled releases have no recorded recipe.")
     recipes.forEach { recipe ->
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(recipe.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("${recipe.type} · ${recipe.grade.label} · ${recipe.cask.label}")
-                Text("Target ${recipe.targetAge} months · ${recipe.proof} proof · lineage sales ${money(recipe.revenue)}")
-                Text("Next edition ${recipe.nextEdition}")
-                Text("Brand demand benchmark ${"%.1f".format(recipe.popularity)} cases per quarter before market and price effects")
+                Text("${recipe.type} · ${recipe.targetAge} months · ${recipe.proof} proof")
+                HelpSummary("Edition ${recipe.nextEdition}", "Sales ${money(recipe.revenue)}",
+                    "${recipe.grade.label}\n${recipe.cask.label}\nBrand demand benchmark: ${"%.1f".format(recipe.popularity)} cases before price and market effects. Produce a fresh batch using this recipe.")
                 OutlinedButton(onClick = {
                     selected = recipe
                     warehouseId = warehouses.firstOrNull { it.barrelsStored < it.capacity && it.condition > 20 }?.id
