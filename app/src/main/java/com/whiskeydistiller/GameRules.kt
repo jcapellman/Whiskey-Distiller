@@ -9,6 +9,7 @@ const val CAMPAIGN_COST = 5_000.0
 const val SPECIAL_RELEASE_COST_PER_BARREL = 500.0
 const val SPECIAL_RELEASE_MIN_MONTHS = 60
 const val SPECIAL_RELEASE_MIN_QUALITY = 70
+const val COMPETITION_ENTRY_COST = 2_000.0
 
 enum class ProductionGrade(val label: String, val cost: Double, val quality: Int) {
     STANDARD("Standard", 2_000.0, 40),
@@ -37,7 +38,19 @@ data class BottledRelease(
     val price: Double,
     val revenue: Double,
     val special: Boolean,
+    val awardActive: Boolean,
+    val lastCompetitionTurn: Long,
 )
+
+fun competitionChance(quality: Int): Int {
+    require(quality in 1..100)
+    return 20 + quality * 60 / 100
+}
+
+fun competitionTurn(year: Int, quarter: Int): Long {
+    require(quarter in 1..4)
+    return year.toLong() * 4 + quarter
+}
 
 fun peakMonths(type: String, cask: Cask): Int {
     val months = when (type) {
@@ -92,12 +105,14 @@ fun quarterlyDemand(
     market: Double,
     special: Boolean = false,
     campaign: Boolean = false,
+    award: Boolean = false,
 ): Int {
     require(price.isFinite() && price in 100.0..10_000.0) { "Case price must be between $100 and $10,000." }
     val priceRatio = suggestedPrice(quality, proof, special) / price
     val specialFactor = if (special) 1.25 else 1.0
     val campaignFactor = if (campaign) 1.5 else 1.0
-    return (3 * (4 + quality / 8.0) * market * priceRatio.pow(2) * specialFactor * campaignFactor)
+    val awardFactor = if (award) 1.5 else 1.0
+    return (3 * (4 + quality / 8.0) * market * priceRatio.pow(2) * specialFactor * campaignFactor * awardFactor)
         .toInt().coerceIn(0, 450)
 }
 

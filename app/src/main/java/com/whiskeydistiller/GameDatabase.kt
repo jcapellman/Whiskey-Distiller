@@ -41,8 +41,11 @@ data class Batch(
 data class GameEvent(val date: String, val description: String)
 data class LedgerEntry(val description: String, val amount: Double, val date: String)
 
-class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.db") :
-    SQLiteOpenHelper(context.applicationContext, databaseName, null, 4) {
+class GameDatabase(
+    context: Context,
+    databaseName: String = "whiskey-distiller.db",
+    private val competitionRandom: Random = Random.Default,
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 5) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -122,6 +125,10 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 db.execSQL("ALTER TABLE releases ADD COLUMN special INTEGER NOT NULL DEFAULT 0")
             }
         }
+        if (oldVersion in 2..4) {
+            db.execSQL("ALTER TABLE releases ADD COLUMN award_active INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE releases ADD COLUMN last_competition_turn INTEGER NOT NULL DEFAULT -1")
+        }
     }
 
     private fun createReleases(db: SQLiteDatabase) {
@@ -136,7 +143,9 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 inventory INTEGER NOT NULL,
                 price REAL NOT NULL,
                 revenue REAL NOT NULL DEFAULT 0,
-                special INTEGER NOT NULL DEFAULT 0
+                special INTEGER NOT NULL DEFAULT 0,
+                award_active INTEGER NOT NULL DEFAULT 0,
+                last_competition_turn INTEGER NOT NULL DEFAULT -1
             )""",
         )
     }
@@ -315,13 +324,15 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
     }
 
     fun releases(gameId: Long): List<BottledRelease> = readableDatabase.rawQuery(
-        "SELECT id, name, type, quality, proof, inventory, price, revenue, special FROM releases WHERE game_id = ? ORDER BY id",
+        """SELECT id, name, type, quality, proof, inventory, price, revenue, special,
+                  award_active, last_competition_turn FROM releases WHERE game_id = ? ORDER BY id""",
         arrayOf(gameId.toString()),
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(
                 BottledRelease(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getInt(3),
-                    cursor.getInt(4), cursor.getInt(5), cursor.getDouble(6), cursor.getDouble(7), cursor.getInt(8) != 0),
+                    cursor.getInt(4), cursor.getInt(5), cursor.getDouble(6), cursor.getDouble(7),
+                    cursor.getInt(8) != 0, cursor.getInt(9) != 0, cursor.getLong(10)),
             )
         }
     }
@@ -345,6 +356,40 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
             db.execSQL("UPDATE games SET cash = cash - ?, campaign_active = 1 WHERE id = ?", arrayOf<Any>(CAMPAIGN_COST, gameId))
             recordTransaction(db, current, "Marketing campaign for next quarter", -CAMPAIGN_COST)
             db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun enterCompetition(gameId: Long, releaseId: Long): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = game(gameId) ?: error("Saved game $gameId was not found")
+            val release = releases(gameId).firstOrNull { it.id == releaseId }
+                ?: error("Release $releaseId was not found.")
+            val turn = competitionTurn(current.year, current.quarter)
+            require(release.inventory > 0) { "A release must have inventory to enter." }
+            require(release.lastCompetitionTurn != turn) { "This release has already entered this quarter." }
+            require(current.cash >= COMPETITION_ENTRY_COST) { "Not enough cash for the entry fee." }
+            val won = competitionRandom.nextInt(100) < competitionChance(release.quality)
+            db.execSQL("UPDATE games SET cash = cash - ? WHERE id = ?", arrayOf<Any>(COMPETITION_ENTRY_COST, gameId))
+            db.execSQL(
+                "UPDATE releases SET award_active = ?, last_competition_turn = ? WHERE id = ? AND game_id = ?",
+                arrayOf<Any>(if (won) 1 else 0, turn, releaseId, gameId),
+            )
+            recordTransaction(db, current, "Competition entry: ${release.name}", -COMPETITION_ENTRY_COST)
+            db.insertOrThrow("events", null, ContentValues().apply {
+                put("game_id", gameId)
+                put("date", "${current.quarter}-${current.year}")
+                put("description", if (won) {
+                    "${release.name} won an award! Next quarter's demand gets a 50% boost."
+                } else {
+                    "${release.name} did not win an award this quarter."
+                })
+            })
+            db.setTransactionSuccessful()
+            return won
         } finally {
             db.endTransaction()
         }
@@ -445,7 +490,7 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                 releases(gameId).filter { it.type == type && it.inventory > 0 }.forEach { release ->
                     val sold = minOf(release.inventory, marketRemaining,
                         quarterlyDemand(release.quality, release.proof, release.price, marketFactor(type, quarter),
-                            release.special, current.campaignActive))
+                            release.special, current.campaignActive, release.awardActive))
                     if (sold > 0) {
                         marketRemaining -= sold
                         val proceeds = sold * release.price
@@ -456,6 +501,7 @@ class GameDatabase(context: Context, databaseName: String = "whiskey-distiller.d
                     }
                 }
             }
+            db.execSQL("UPDATE releases SET award_active = 0 WHERE game_id = ?", arrayOf(gameId))
             if (current.campaignActive) {
                 db.insertOrThrow("events", null, ContentValues().apply {
                     put("game_id", gameId)

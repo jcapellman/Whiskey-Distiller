@@ -23,11 +23,13 @@ When bottling a batch aged at least 60 months with bottled quality of at least 7
 
 From **Marketing**, spend $5,000 to schedule a campaign for the next quarter. It increases demand and each spirit's shared market limit by 50% for that quarter only, then expires. A campaign requires bottled inventory and enough cash; it is saved until the turn advances and cannot be purchased twice for the same quarter. It does not guarantee sales or a profit. Forecasts in Batch Management include any scheduled campaign.
 
+In **Competitions**, enter each bottled release with remaining inventory once per quarter for a non-refundable $2,000 fee. The immediate chance of winning is 20% plus 60% of its quality score (rounded down), from 20% to 80%. A winner earns 50% more demand for that release next quarter; the boost combines with marketing but does not increase shared market limits or guarantee sales. Results appear in Events, and the fee appears in Financials. Entry status and pending award boosts persist across saves.
+
 **Advance to Next Quarter** acts immediately, without a confirmation popup. Upcoming storage costs and a debt warning appear inline. Batches age three months and bottled releases generate sales. Emergency funding restores cash to $100,000 and is available only when no batches or unsold releases remain and cash is below $2,000.
 
 Starting or loading a game makes its dashboard the navigation root: its Back link is disabled, but management screens can return to the dashboard. Existing Android saves are migrated without deleting games, batches, or financial history; legacy batches receive Standard production and fresh-oak defaults. Cash, ledger amounts, and bottled-release prices and revenue are multiplied by 100 to preserve their scale relative to production and sales; older event descriptions retain their original amounts. Aging batches use the new maturation rules, while already bottled quality remains unchanged. Existing games do not receive the new-game starting balance.
 
-The C# models included quality, proof, and release inventory/revenue, but did not implement their economics. These rules bring those concepts into playable form rather than claim exact C# parity. Prices, yields, and maturation times are game values, not real-world production guidance. Competitions and a victory condition are not implemented yet.
+The C# models included quality, proof, and release inventory/revenue, but did not implement their economics. These rules bring those concepts into playable form rather than claim exact C# parity. Prices, yields, and maturation times are game values, not real-world production guidance. A victory condition is not implemented yet.
 
 ## Build
 

@@ -46,6 +46,13 @@ object GameRulesChecks {
         check(quarterlyDemand(80, 100, specialPrice * 1.25, 1.0, special = true) < specialDemand)
         check(marketCapacity("RYE", 2, campaign = true) == 108)
         check(marketCapacity("RYE", 3, campaign = true) == 72)
+        check(competitionChance(1) == 20 && competitionChance(100) == 80)
+        check(competitionChance(80) > competitionChance(40))
+        check(runCatching { competitionChance(0) }.isFailure)
+        check(competitionTurn(2020, 4) + 1 == competitionTurn(2021, 1))
+        val awardDemand = quarterlyDemand(80, 100, regularPrice, 1.0, award = true)
+        check(awardDemand > regularDemand)
+        check(quarterlyDemand(80, 100, regularPrice, 1.0, campaign = true, award = true) > awardDemand)
         // Maturation can pay for storage, but indefinite aging cannot be a money printer.
         fun netValue(months: Int): Double {
             val quality = spiritQuality(55, months, "BOURBON", Cask.FRESH_OAK)

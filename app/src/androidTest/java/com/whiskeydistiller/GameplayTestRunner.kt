@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.os.Bundle
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.random.Random
 
 class GameplayTestRunner : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
@@ -25,6 +26,8 @@ class GameplayTestRunner : Instrumentation() {
             checkMigration()
             checkReleaseMigration()
             checkVersionThreeMigration()
+            checkVersionFourMigration()
+            checkCompetitions()
             val gameId = db.createGame("Test distillery", "Tester")
             val otherGameId = db.createGame("Other", "Tester")
             db.addWarehouse(gameId, "Warehouse", 100)
@@ -165,6 +168,61 @@ class GameplayTestRunner : Instrumentation() {
         check(db.releases(specialGame).single().revenue == 16 * release.price)
     }
 
+    private fun checkCompetitions() {
+        val name = "competition-test-${UUID.randomUUID()}.db"
+        val random = object : Random() {
+            private var next = 0
+            override fun nextBits(bitCount: Int): Int = error("Unexpected random call")
+            override fun nextInt(until: Int): Int {
+                check(until == 100)
+                return if (next++ == 0) 0 else 99
+            }
+        }
+        try {
+            GameDatabase(targetContext, name, random).use { db ->
+                val gameId = db.createGame("Competition", "Tester")
+                val otherId = db.createGame("Other", "Tester")
+                db.addWarehouse(gameId, "Warehouse", 20)
+                val warehouse = db.warehouses(gameId).single().id
+                db.addBatch(gameId, warehouse, "Award contender", 10, "RYE")
+                db.releaseBatch(gameId, db.batches(gameId).single().id)
+                val id = db.releases(gameId).single().id
+                db.writableDatabase.execSQL("UPDATE releases SET quality = 80, price = 2360 WHERE id = ?", arrayOf(id))
+                val cash = db.game(gameId)!!.cash
+                check(runCatching { db.enterCompetition(otherId, id) }.isFailure)
+                db.writableDatabase.execSQL("UPDATE games SET cash = 100 WHERE id = ?", arrayOf(gameId))
+                check(runCatching { db.enterCompetition(gameId, id) }.isFailure)
+                db.writableDatabase.execSQL("UPDATE games SET cash = ? WHERE id = ?", arrayOf<Any>(cash, gameId))
+                check(db.enterCompetition(gameId, id))
+                check(db.game(gameId)!!.cash == cash - COMPETITION_ENTRY_COST)
+                check(db.ledger(gameId).first().amount == -COMPETITION_ENTRY_COST)
+                check(db.events(gameId).any { it.description.contains("won an award") })
+                check(db.releases(gameId).single().awardActive)
+                check(runCatching { db.enterCompetition(gameId, id) }.isFailure)
+                check(db.game(gameId)!!.cash == cash - COMPETITION_ENTRY_COST)
+                GameDatabase(targetContext, name).use { reopened ->
+                    check(reopened.releases(gameId).single().awardActive)
+                    check(runCatching { reopened.enterCompetition(gameId, id) }.isFailure)
+                }
+                val expected = quarterlyDemand(80, 100, 2360.0, marketFactor("RYE", 2), award = true)
+                db.nextTurn(gameId)
+                check(db.releases(gameId).single().inventory == 160 - minOf(expected, 72))
+                check(!db.releases(gameId).single().awardActive)
+                check(!db.enterCompetition(gameId, id))
+                check(!db.releases(gameId).single().awardActive)
+                check(db.events(gameId).any { it.description.contains("did not win") })
+                check(runCatching { db.enterCompetition(gameId, id) }.isFailure)
+                db.nextTurn(gameId)
+                val expectedUnboosted = quarterlyDemand(80, 100, 2360.0, marketFactor("RYE", 3))
+                check(db.releases(gameId).single().inventory == 160 - minOf(expected, 72) - expectedUnboosted)
+                db.writableDatabase.execSQL("UPDATE releases SET inventory = 0 WHERE id = ?", arrayOf(id))
+                check(runCatching { db.enterCompetition(gameId, id) }.isFailure)
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
     private fun checkMigration() {
         val name = "migration-test-${UUID.randomUUID()}.db"
         try {
@@ -213,6 +271,22 @@ class GameplayTestRunner : Instrumentation() {
         }
     }
 
+    private fun checkVersionFourMigration() {
+        val name = "version-four-test-${UUID.randomUUID()}.db"
+        try {
+            VersionFourDatabase(targetContext, name).use { legacy ->
+                legacy.writableDatabase.execSQL("INSERT INTO releases VALUES (1, 1, 'Reserve', 'BOURBON', 80, 100, 20, 2000, 4000, 1)")
+            }
+            GameDatabase(targetContext, name).use { migrated ->
+                val release = migrated.releases(1).single()
+                check(release.special && !release.awardActive && release.lastCompetitionTurn == -1L)
+                check(release.price == 2_000.0 && release.revenue == 4_000.0)
+            }
+        } finally {
+            targetContext.deleteDatabase(name)
+        }
+    }
+
     private fun checkVersionThreeMigration() {
         val name = "version-three-test-${UUID.randomUUID()}.db"
         try {
@@ -249,6 +323,14 @@ private class VersionTwoDatabase(context: Context, name: String, version: Int = 
         db.execSQL("CREATE TABLE ledger (id INTEGER PRIMARY KEY, game_id INTEGER, date TEXT, description TEXT, amount REAL)")
         db.execSQL("CREATE TABLE events (id INTEGER PRIMARY KEY, game_id INTEGER, date TEXT, description TEXT)")
         db.execSQL("CREATE TABLE releases (id INTEGER PRIMARY KEY, game_id INTEGER, name TEXT, type TEXT, quality INTEGER, proof INTEGER, inventory INTEGER, price REAL, revenue REAL)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+}
+
+private class VersionFourDatabase(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 4) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE releases (id INTEGER PRIMARY KEY, game_id INTEGER, name TEXT, type TEXT, quality INTEGER, proof INTEGER, inventory INTEGER, price REAL, revenue REAL, special INTEGER NOT NULL DEFAULT 0)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
