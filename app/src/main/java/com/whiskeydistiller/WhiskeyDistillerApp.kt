@@ -24,6 +24,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,11 +61,23 @@ private enum class Screen(val title: String) {
     ABOUT("About"),
 }
 
+private fun Screen.artwork(): Artwork = when (this) {
+    Screen.HOME, Screen.DASHBOARD, Screen.ABOUT -> Artwork.DISTILLERY
+    Screen.NEW_GAME -> Artwork.STILL
+    Screen.LOAD_GAME, Screen.SAVE -> Artwork.SAVE
+    Screen.WAREHOUSES -> Artwork.WAREHOUSE
+    Screen.BATCHES -> Artwork.BATCH
+    Screen.EVENTS -> Artwork.EVENTS
+    Screen.FINANCIALS -> Artwork.FINANCIALS
+    Screen.OPTIONS -> Artwork.SETTINGS
+}
+
 @Composable
 fun WhiskeyDistillerApp(database: GameDatabase) {
     val screens = remember { mutableStateListOf(Screen.HOME) }
     var gameId by remember { mutableStateOf<Long?>(null) }
     var revision by remember { mutableStateOf(0) }
+    var confirmTurn by remember { mutableStateOf(false) }
     val current = screens.last()
     val game = remember(gameId, revision) { gameId?.let(database::game) }
 
@@ -78,6 +91,7 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
 
     BackHandler(enabled = screens.size > 1, onBack = ::back)
 
+    Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -91,6 +105,7 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                 ),
             ),
     ) {
+        ScreenBackground(current.artwork())
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -113,6 +128,9 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (current != Screen.DASHBOARD) {
+                    ScreenBanner(current.title, current.artwork())
                 }
             }
 
@@ -149,10 +167,25 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                             onSave = { navigate(Screen.SAVE) },
                             onOptions = { navigate(Screen.OPTIONS) },
                             onNextTurn = {
-                                database.nextTurn(game.id)
-                                revision++
+                                confirmTurn = true
                             },
                         )
+                        if (confirmTurn) {
+                            val cost = database.batches(game.id).sumOf { it.barrels.toDouble() } * GameDatabase.BARREL_COST
+                            AlertDialog(
+                                onDismissRequest = { confirmTurn = false },
+                                title = { Text("Advance one quarter?") },
+                                text = { Text("Your batches will age 3 months. Storage will cost ${money(cost)}; cash afterward: ${money(game.cash - cost)}. Release a batch first if you need cash.") },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        database.nextTurn(game.id)
+                                        revision++
+                                        confirmTurn = false
+                                    }) { Text("Advance") }
+                                },
+                                dismissButton = { TextButton(onClick = { confirmTurn = false }) { Text("Cancel") } },
+                            )
+                        }
                     }
                 }
                 Screen.WAREHOUSES -> game?.let {
@@ -168,8 +201,17 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                     BatchScreen(
                         warehouses = database.warehouses(it.id),
                         batches = database.batches(it.id),
+                        cash = it.cash,
                         onAdd = { warehouse, name, barrels, type ->
                             database.addBatch(it.id, warehouse.id, name, barrels, type)
+                            revision++
+                        },
+                        onRelease = { batch ->
+                            database.releaseBatch(it.id, batch.id)
+                            revision++
+                        },
+                        onFunding = {
+                            database.emergencyFunding(it.id)
                             revision++
                         },
                     )
@@ -179,6 +221,7 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                 Screen.SAVE -> SaveScreen(game)
                 Screen.OPTIONS -> OptionsScreen()
                 Screen.ABOUT -> AboutScreen()
+            }
             }
         }
     }
@@ -295,12 +338,12 @@ private fun DashboardScreen(
     }
     Text("YOUR DISTILLERY", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        NavigationTile("Warehouses", "Store and age barrels", onWarehouses, Modifier.weight(1f))
-        NavigationTile("Batches", "Manage your spirit", onBatches, Modifier.weight(1f))
+        NavigationTile("Warehouses", "Store and age barrels", Artwork.WAREHOUSE, onWarehouses, Modifier.weight(1f))
+        NavigationTile("Batches", "Manage your spirit", Artwork.BATCH, onBatches, Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        NavigationTile("Events", "Quarterly updates", onEvents, Modifier.weight(1f))
-        NavigationTile("Financials", "Review your books", onFinancials, Modifier.weight(1f))
+        NavigationTile("Events", "Quarterly updates", Artwork.EVENTS, onEvents, Modifier.weight(1f))
+        NavigationTile("Financials", "Review your books", Artwork.FINANCIALS, onFinancials, Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = onOptions, modifier = Modifier.weight(1f)) { Text("Options") }
@@ -346,39 +389,82 @@ private fun WarehouseScreen(warehouses: List<Warehouse>, onAdd: (String, Int) ->
 private fun BatchScreen(
     warehouses: List<Warehouse>,
     batches: List<Batch>,
+    cash: Double,
     onAdd: (Warehouse, String, Int, String) -> Unit,
+    onRelease: (Batch) -> Unit,
+    onFunding: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf(false) }
-    Text("Every barrel costs ${money(GameDatabase.BARREL_COST)} per quarter to store.")
+    var releasing by remember { mutableStateOf<Batch?>(null) }
+    var confirmingFunding by remember { mutableStateOf(false) }
+    Text("Produce for ${money(GameDatabase.PRODUCTION_COST)} per barrel and pay ${money(GameDatabase.BARREL_COST)} per barrel each quarter. Release anytime for ${money(GameDatabase.RELEASE_BASE)} per barrel, plus ${money(GameDatabase.RELEASE_PER_QUARTER)} for each quarter aged.")
+    Text("Available cash: ${money(cash)}", fontWeight = FontWeight.Bold)
     if (warehouses.isEmpty()) {
         InfoCard("Create a warehouse before starting a batch.")
     } else if (warehouses.none { it.barrelsStored < it.capacity }) {
         InfoCard("All warehouses are full. Create another warehouse before starting a batch.")
     } else {
-        Button(onClick = { dialog = true }) { Text("Start a Batch") }
+        Button(onClick = { dialog = true }, enabled = cash >= GameDatabase.PRODUCTION_COST) { Text("Start a Batch") }
+        if (cash < GameDatabase.PRODUCTION_COST && batches.isNotEmpty()) Text("Release a batch to raise cash for production.")
+    }
+    if (cash < GameDatabase.PRODUCTION_COST && batches.isEmpty()) {
+        InfoCard("Out of working capital?", "Emergency funding restores your cash to ${money(GameDatabase.STARTING_CASH)} so you can start again.")
+        OutlinedButton(onClick = { confirmingFunding = true }) { Text("Request emergency funding") }
     }
     if (batches.isEmpty()) InfoCard("No batches in production.")
     batches.forEach {
-        InfoCard(it.name, "${it.type} | ${it.barrels} barrels | ${it.ageMonths} months | ${it.warehouseName}")
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ArtworkIcon(Artwork.BATCH, Modifier.width(40.dp).height(40.dp), MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text(it.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("${it.type} · ${it.barrels} barrels · ${it.ageMonths} months", style = MaterialTheme.typography.bodyMedium)
+                        Text(it.warehouseName, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("Release value: ${money(releaseValue(it.barrels, it.ageMonths))}", fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = { releasing = it }) { Text("Release batch") }
+            }
+        }
     }
     if (dialog) {
-        NewBatchDialog(warehouses, onDismiss = { dialog = false }) { warehouse, name, barrels, type ->
+        NewBatchDialog(warehouses, cash, onDismiss = { dialog = false }) { warehouse, name, barrels, type ->
             onAdd(warehouse, name, barrels, type)
             dialog = false
         }
+    }
+    releasing?.let { batch ->
+        AlertDialog(
+            onDismissRequest = { releasing = null },
+            title = { Text("Release ${batch.name}?") },
+            text = { Text("Sell all ${batch.barrels} barrels for ${money(releaseValue(batch.barrels, batch.ageMonths))}. This frees their warehouse space and stops future storage charges.") },
+            confirmButton = { TextButton(onClick = { onRelease(batch); releasing = null }) { Text("Release") } },
+            dismissButton = { TextButton(onClick = { releasing = null }) { Text("Cancel") } },
+        )
+    }
+    if (confirmingFunding) {
+        AlertDialog(
+            onDismissRequest = { confirmingFunding = false },
+            title = { Text("Request emergency funding?") },
+            text = { Text("Your cash will be restored to ${money(GameDatabase.STARTING_CASH)}. The funding will appear in your financials.") },
+            confirmButton = { TextButton(onClick = { onFunding(); confirmingFunding = false }) { Text("Request funding") } },
+            dismissButton = { TextButton(onClick = { confirmingFunding = false }) { Text("Cancel") } },
+        )
     }
 }
 
 @Composable
 private fun NewBatchDialog(
     warehouses: List<Warehouse>,
+    cash: Double,
     onDismiss: () -> Unit,
     onCreate: (Warehouse, String, Int, String) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
-    var barrelsText by remember { mutableStateOf("10") }
+    var barrelsText by remember { mutableStateOf("1") }
     var type by remember { mutableStateOf("BOURBON") }
-    var warehouse by remember { mutableStateOf(warehouses.first()) }
+    var warehouse by remember { mutableStateOf(warehouses.first { it.barrelsStored < it.capacity }) }
     var choosingWarehouse by remember { mutableStateOf(false) }
     var choosingType by remember { mutableStateOf(false) }
     AlertDialog(
@@ -393,6 +479,11 @@ private fun NewBatchDialog(
                     label = { Text("Number of barrels") },
                     singleLine = true,
                 )
+                val barrels = barrelsText.toIntOrNull()
+                if (barrels != null && barrels > 0) {
+                    Text("Production: ${money(barrels * GameDatabase.PRODUCTION_COST)} · Quarterly storage: ${money(barrels * GameDatabase.BARREL_COST)}")
+                    if (barrels * GameDatabase.PRODUCTION_COST > cash) Text("Not enough cash.", color = MaterialTheme.colorScheme.error)
+                }
                 Column {
                     Box {
                         OutlinedButton(onClick = { choosingType = true }) { Text("Type: $type") }
@@ -420,7 +511,8 @@ private fun NewBatchDialog(
                 onClick = { onCreate(warehouse, name.trim(), barrelsText.toInt(), type) },
                 enabled = name.isNotBlank() &&
                     (barrelsText.toIntOrNull() ?: 0) > 0 &&
-                    (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) <= warehouse.capacity - warehouse.barrelsStored,
+                    (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) <= warehouse.capacity - warehouse.barrelsStored &&
+                    (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) * GameDatabase.PRODUCTION_COST <= cash,
             ) { Text("Create") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
@@ -619,9 +711,11 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 private fun NavigationTile(
     title: String,
     detail: String,
+    artwork: Artwork,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    ArtworkIcon(artwork, Modifier.width(38.dp).height(38.dp), MaterialTheme.colorScheme.primary)
     Card(
         onClick = onClick,
         modifier = modifier,

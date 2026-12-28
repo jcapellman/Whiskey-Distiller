@@ -19,9 +19,12 @@ class MainActivity : ComponentActivity() {
                 colorScheme = if (dark) {
                     darkColorScheme(
                         primary = Color(0xFFE0B873),
-                        secondary = Color(0xFFB77940),
+                        secondary = Color(0xFFE2B780),
                         background = Color(0xFF17120F),
                         surface = Color(0xFF261D17),
+                        onBackground = Color(0xFFF4E4D4),
+                        onSurface = Color(0xFFF4E4D4),
+                        onSurfaceVariant = Color(0xFFD8C4B2),
                     )
                 } else {
                     lightColorScheme(
