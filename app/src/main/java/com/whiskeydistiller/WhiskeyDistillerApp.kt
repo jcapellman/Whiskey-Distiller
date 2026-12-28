@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -35,13 +34,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -77,7 +71,6 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
     val screens = remember { mutableStateListOf(Screen.HOME) }
     var gameId by remember { mutableStateOf<Long?>(null) }
     var revision by remember { mutableStateOf(0) }
-    var confirmTurn by remember { mutableStateOf(false) }
     val current = screens.last()
     val game = remember(gameId, revision) { gameId?.let(database::game) }
 
@@ -105,7 +98,6 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                 ),
             ),
     ) {
-        ScreenBackground(current.artwork())
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -119,7 +111,7 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = ::back) { Text("‹  BACK") }
+                    TextButton(onClick = ::back, enabled = screens.size > 1) { Text("‹  BACK") }
                     Spacer(Modifier.width(4.dp))
                     Text(
                         current.title,
@@ -145,12 +137,14 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                     onStart = { player, distillery ->
                         gameId = database.createGame(distillery, player)
                         revision++
+                        screens.clear()
                         navigate(Screen.DASHBOARD)
                     },
                 )
                 Screen.LOAD_GAME -> LoadGameScreen(database.games()) { selected ->
                     gameId = selected.id
                     revision++
+                    screens.clear()
                     navigate(Screen.DASHBOARD)
                 }
                 Screen.DASHBOARD -> {
@@ -160,6 +154,7 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                     } else {
                         DashboardScreen(
                             game = game,
+                            storageCost = database.batches(game.id).sumOf { it.barrels.toDouble() } * GameDatabase.BARREL_COST,
                             onWarehouses = { navigate(Screen.WAREHOUSES) },
                             onBatches = { navigate(Screen.BATCHES) },
                             onEvents = { navigate(Screen.EVENTS) },
@@ -167,25 +162,10 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                             onSave = { navigate(Screen.SAVE) },
                             onOptions = { navigate(Screen.OPTIONS) },
                             onNextTurn = {
-                                confirmTurn = true
+                                database.nextTurn(game.id)
+                                revision++
                             },
                         )
-                        if (confirmTurn) {
-                            val cost = database.batches(game.id).sumOf { it.barrels.toDouble() } * GameDatabase.BARREL_COST
-                            AlertDialog(
-                                onDismissRequest = { confirmTurn = false },
-                                title = { Text("Advance one quarter?") },
-                                text = { Text("Your batches will age 3 months. Storage will cost ${money(cost)}; cash afterward: ${money(game.cash - cost)}. Release a batch first if you need cash.") },
-                                confirmButton = {
-                                    TextButton(onClick = {
-                                        database.nextTurn(game.id)
-                                        revision++
-                                        confirmTurn = false
-                                    }) { Text("Advance") }
-                                },
-                                dismissButton = { TextButton(onClick = { confirmTurn = false }) { Text("Cancel") } },
-                            )
-                        }
                     }
                 }
                 Screen.WAREHOUSES -> game?.let {
@@ -201,13 +181,19 @@ fun WhiskeyDistillerApp(database: GameDatabase) {
                     BatchScreen(
                         warehouses = database.warehouses(it.id),
                         batches = database.batches(it.id),
+                        releases = database.releases(it.id),
                         cash = it.cash,
-                        onAdd = { warehouse, name, barrels, type ->
-                            database.addBatch(it.id, warehouse.id, name, barrels, type)
+                        quarter = it.quarter,
+                        onAdd = { warehouse, name, barrels, type, grade, cask ->
+                            database.addBatch(it.id, warehouse.id, name, barrels, type, grade, cask)
                             revision++
                         },
-                        onRelease = { batch ->
-                            database.releaseBatch(it.id, batch.id)
+                        onRelease = { batch, proof, price ->
+                            database.releaseBatch(it.id, batch.id, proof, price)
+                            revision++
+                        },
+                        onPrice = { release, price ->
+                            database.priceRelease(it.id, release.id, price)
                             revision++
                         },
                         onFunding = {
@@ -300,6 +286,7 @@ private fun LoadGameScreen(games: List<Game>, onLoad: (Game) -> Unit) {
 @Composable
 private fun DashboardScreen(
     game: Game,
+    storageCost: Double,
     onWarehouses: () -> Unit,
     onBatches: () -> Unit,
     onEvents: () -> Unit,
@@ -338,16 +325,20 @@ private fun DashboardScreen(
     }
     Text("YOUR DISTILLERY", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        NavigationTile("Warehouses", "Store and age barrels", Artwork.WAREHOUSE, onWarehouses, Modifier.weight(1f))
-        NavigationTile("Batches", "Manage your spirit", Artwork.BATCH, onBatches, Modifier.weight(1f))
+        NavigationTile("Warehouses", "Store and age barrels", onWarehouses, Modifier.weight(1f))
+        NavigationTile("Batches", "Craft and bottle spirits", onBatches, Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        NavigationTile("Events", "Quarterly updates", Artwork.EVENTS, onEvents, Modifier.weight(1f))
-        NavigationTile("Financials", "Review your books", Artwork.FINANCIALS, onFinancials, Modifier.weight(1f))
+        NavigationTile("Events", "Quarterly updates", onEvents, Modifier.weight(1f))
+        NavigationTile("Financials", "Review your books", onFinancials, Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = onOptions, modifier = Modifier.weight(1f)) { Text("Options") }
         OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f)) { Text("Save") }
+    }
+    Text("Next quarter: batches age 3 months, storage costs ${money(storageCost)}, and bottled releases earn sales. Advances immediately.")
+    if (game.cash < storageCost) {
+        Text("Storage exceeds your cash. Bottled sales may offset it; otherwise you will be in debt.", color = MaterialTheme.colorScheme.error)
     }
     ActionButton("Advance to Next Quarter  →", onNextTurn)
 }
@@ -389,15 +380,19 @@ private fun WarehouseScreen(warehouses: List<Warehouse>, onAdd: (String, Int) ->
 private fun BatchScreen(
     warehouses: List<Warehouse>,
     batches: List<Batch>,
+    releases: List<BottledRelease>,
     cash: Double,
-    onAdd: (Warehouse, String, Int, String) -> Unit,
-    onRelease: (Batch) -> Unit,
+    quarter: Int,
+    onAdd: (Warehouse, String, Int, String, ProductionGrade, Cask) -> Unit,
+    onRelease: (Batch, Int, Double) -> Unit,
+    onPrice: (BottledRelease, Double) -> Unit,
     onFunding: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf(false) }
     var releasing by remember { mutableStateOf<Batch?>(null) }
     var confirmingFunding by remember { mutableStateOf(false) }
-    Text("Produce for ${money(GameDatabase.PRODUCTION_COST)} per barrel and pay ${money(GameDatabase.BARREL_COST)} per barrel each quarter. Release anytime for ${money(GameDatabase.RELEASE_BASE)} per barrel, plus ${money(GameDatabase.RELEASE_PER_QUARTER)} for each quarter aged.")
+    Text("Choose grain quality and cask style, then balance maturation against ${money(GameDatabase.BARREL_COST)} per barrel in quarterly storage. Fresh oak adds up to 30 quality points; refill adds up to 45, but takes longer. Bottling frees storage, but cash arrives only as cases sell.")
+    Text("Next quarter's strongest market: ${spiritTypes[quarter % 4]}. Higher prices slow sales; releases of the same spirit share a limited market.")
     Text("Available cash: ${money(cash)}", fontWeight = FontWeight.Bold)
     if (warehouses.isEmpty()) {
         InfoCard("Create a warehouse before starting a batch.")
@@ -405,9 +400,9 @@ private fun BatchScreen(
         InfoCard("All warehouses are full. Create another warehouse before starting a batch.")
     } else {
         Button(onClick = { dialog = true }, enabled = cash >= GameDatabase.PRODUCTION_COST) { Text("Start a Batch") }
-        if (cash < GameDatabase.PRODUCTION_COST && batches.isNotEmpty()) Text("Release a batch to raise cash for production.")
+        if (cash < GameDatabase.PRODUCTION_COST) Text("Bottle a batch and advance a quarter to earn sales for production.")
     }
-    if (cash < GameDatabase.PRODUCTION_COST && batches.isEmpty()) {
+    if (cash < GameDatabase.PRODUCTION_COST && batches.isEmpty() && releases.none { it.inventory > 0 }) {
         InfoCard("Out of working capital?", "Emergency funding restores your cash to ${money(GameDatabase.STARTING_CASH)} so you can start again.")
         OutlinedButton(onClick = { confirmingFunding = true }) { Text("Request emergency funding") }
     }
@@ -416,32 +411,50 @@ private fun BatchScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ArtworkIcon(Artwork.BATCH, Modifier.width(40.dp).height(40.dp), MaterialTheme.colorScheme.primary)
                     Column {
                         Text(it.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text("${it.type} · ${it.barrels} barrels · ${it.ageMonths} months", style = MaterialTheme.typography.bodyMedium)
                         Text(it.warehouseName, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Text("Release value: ${money(releaseValue(it.barrels, it.ageMonths))}", fontWeight = FontWeight.SemiBold)
-                OutlinedButton(onClick = { releasing = it }) { Text("Release batch") }
+                Text("Quality: ${it.quality}/100 · ${it.productionGrade.label}", fontWeight = FontWeight.SemiBold)
+                Text(it.cask.label)
+                Text("Peak maturation: ${peakMonths(it.type, it.cask)} months. Quality next quarter: ${spiritQuality(it.baseQuality, it.ageMonths + 3, it.type, it.cask)}/100.")
+                Text("Storage next quarter: ${money(it.barrels * GameDatabase.BARREL_COST)}")
+                OutlinedButton(onClick = { releasing = it }) { Text("Bottle a release") }
             }
         }
     }
     if (dialog) {
-        NewBatchDialog(warehouses, cash, onDismiss = { dialog = false }) { warehouse, name, barrels, type ->
-            onAdd(warehouse, name, barrels, type)
+        NewBatchDialog(warehouses, cash, onDismiss = { dialog = false }) { warehouse, name, barrels, type, grade, cask ->
+            onAdd(warehouse, name, barrels, type, grade, cask)
             dialog = false
         }
     }
     releasing?.let { batch ->
-        AlertDialog(
-            onDismissRequest = { releasing = null },
-            title = { Text("Release ${batch.name}?") },
-            text = { Text("Sell all ${batch.barrels} barrels for ${money(releaseValue(batch.barrels, batch.ageMonths))}. This frees their warehouse space and stops future storage charges.") },
-            confirmButton = { TextButton(onClick = { onRelease(batch); releasing = null }) { Text("Release") } },
-            dismissButton = { TextButton(onClick = { releasing = null }) { Text("Cancel") } },
-        )
+        BottleDialog(batch, quarter, onDismiss = { releasing = null }) { proof, price ->
+            onRelease(batch, proof, price)
+            releasing = null
+        }
+    }
+    Text("Bottled releases", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+    if (releases.isEmpty()) InfoCard("No bottled releases yet.", "Bottle a batch to bring your spirit to market.")
+    releases.forEach { release ->
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(release.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("${release.type} · quality ${release.quality}/100 · ${release.proof} proof")
+                Text("${release.inventory} cases remaining · ${money(release.price)} per case · earned ${money(release.revenue)}")
+                if (release.inventory > 0) {
+                    val demand = quarterlyDemand(release.quality, release.proof, release.price, marketFactor(release.type, quarter % 4 + 1))
+                    Text("Next-quarter demand: up to ${minOf(release.inventory, demand)} cases before shared market limits.")
+                    val suggested = suggestedPrice(release.quality, release.proof)
+                    PriceChoices(release.price, suggested) { tier -> onPrice(release, roundedPrice(suggested * tier.multiplier)) }
+                } else {
+                    Text("Sold out")
+                }
+            }
+        }
     }
     if (confirmingFunding) {
         AlertDialog(
@@ -459,11 +472,13 @@ private fun NewBatchDialog(
     warehouses: List<Warehouse>,
     cash: Double,
     onDismiss: () -> Unit,
-    onCreate: (Warehouse, String, Int, String) -> Unit,
+    onCreate: (Warehouse, String, Int, String, ProductionGrade, Cask) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var barrelsText by remember { mutableStateOf("1") }
     var type by remember { mutableStateOf("BOURBON") }
+    var grade by remember { mutableStateOf(ProductionGrade.STANDARD) }
+    var cask by remember { mutableStateOf(Cask.FRESH_OAK) }
     var warehouse by remember { mutableStateOf(warehouses.first { it.barrelsStored < it.capacity }) }
     var choosingWarehouse by remember { mutableStateOf(false) }
     var choosingType by remember { mutableStateOf(false) }
@@ -471,7 +486,7 @@ private fun NewBatchDialog(
         onDismissRequest = onDismiss,
         title = { Text("Start a Batch") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Batch name") }, singleLine = true)
                 OutlinedTextField(
                     barrelsText,
@@ -481,14 +496,20 @@ private fun NewBatchDialog(
                 )
                 val barrels = barrelsText.toIntOrNull()
                 if (barrels != null && barrels > 0) {
-                    Text("Production: ${money(barrels * GameDatabase.PRODUCTION_COST)} · Quarterly storage: ${money(barrels * GameDatabase.BARREL_COST)}")
-                    if (barrels * GameDatabase.PRODUCTION_COST > cash) Text("Not enough cash.", color = MaterialTheme.colorScheme.error)
+                    Text("Production: ${money(barrels * grade.cost)} · Quarterly storage: ${money(barrels * GameDatabase.BARREL_COST)}")
+                    if (barrels * grade.cost > cash) Text("Not enough cash.", color = MaterialTheme.colorScheme.error)
                 }
+                ChoiceMenu("Production: ${grade.label}", ProductionGrade.entries.map { "${it.label}: ${money(it.cost)}/barrel" }) {
+                    grade = ProductionGrade.entries[it]
+                }
+                Text("Starting quality: ${grade.quality - 5}–${grade.quality + 5}/100. Careful cuts cost more but improve quality. Each batch varies.")
+                ChoiceMenu(cask.label, Cask.entries.map { it.label }) { cask = Cask.entries[it] }
+                Text("Peak maturation: ${peakMonths(type, cask)} months. ${if (cask == Cask.REFILL) "+45" else "+30"} quality points at peak. Longer aging past the peak reduces quality.")
                 Column {
                     Box {
                         OutlinedButton(onClick = { choosingType = true }) { Text("Type: $type") }
                         DropdownMenu(expanded = choosingType, onDismissRequest = { choosingType = false }) {
-                            listOf("WHISKEY", "RYE", "SCOTCH", "BOURBON").forEach { value ->
+                            spiritTypes.forEach { value ->
                                 DropdownMenuItem(text = { Text(value) }, onClick = { type = value; choosingType = false })
                             }
                         }
@@ -508,13 +529,62 @@ private fun NewBatchDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(warehouse, name.trim(), barrelsText.toInt(), type) },
+                onClick = { onCreate(warehouse, name.trim(), barrelsText.toInt(), type, grade, cask) },
                 enabled = name.isNotBlank() &&
                     (barrelsText.toIntOrNull() ?: 0) > 0 &&
                     (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) <= warehouse.capacity - warehouse.barrelsStored &&
-                    (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) * GameDatabase.PRODUCTION_COST <= cash,
+                    (barrelsText.toIntOrNull() ?: Int.MAX_VALUE) * grade.cost <= cash,
             ) { Text("Create") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ChoiceMenu(label: String, choices: List<String>, onChoose: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }) { Text(label) }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            choices.forEachIndexed { index, choice ->
+                DropdownMenuItem(text = { Text(choice) }, onClick = { onChoose(index); expanded = false })
+            }
+        }
+    }
+}
+
+@Composable
+private fun PriceChoices(price: Double, suggested: Double, onChoose: (PriceTier) -> Unit) {
+    ChoiceMenu("Case price: ${money(price)}", PriceTier.entries.map { tier ->
+        "${tier.label}: ${money(roundedPrice(suggested * tier.multiplier))}"
+    }) { onChoose(PriceTier.entries[it]) }
+}
+
+@Composable
+private fun BottleDialog(batch: Batch, quarter: Int, onDismiss: () -> Unit, onBottle: (Int, Double) -> Unit) {
+    var proof by remember(batch.id) { mutableStateOf(100) }
+    var priceTier by remember(batch.id) { mutableStateOf(PriceTier.STANDARD) }
+    val quality = bottledQuality(batch.quality, batch.ageMonths, proof)
+    val price = roundedPrice(suggestedPrice(quality, proof) * priceTier.multiplier)
+    val inventory = bottleYield(batch.barrels, proof)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Bottle ${batch.name}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceMenu("Bottling proof: $proof", listOf("80 proof", "100 proof", "120 proof")) {
+                    proof = listOf(80, 100, 120)[it]
+                }
+                Text("Higher proof yields fewer cases. Young spirit below 12 months loses 12 quality points at 120 proof.")
+                Text("Quality: $quality/100 · $inventory twelve-bottle cases")
+                PriceChoices(price, suggestedPrice(quality, proof)) { priceTier = it }
+                Text("Potential gross if sold out: ${money(inventory * price)}. Not paid upfront.")
+                val demand = quarterlyDemand(quality, proof, price, marketFactor(batch.type, quarter % 4 + 1))
+                Text("Next-quarter demand: up to ${minOf(inventory, demand)} cases before shared market limits. Lower prices sell faster.")
+                Text("Bottling removes this batch from storage and freezes its quality.")
+            }
+        },
+        confirmButton = { TextButton(onClick = { onBottle(proof, price) }) { Text("Bottle") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -557,127 +627,7 @@ private fun AboutScreen() {
 
 @Composable
 private fun DistilleryArtwork(height: Dp) {
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(height)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
-    ) {
-        val w = size.width
-        val h = size.height
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF263B38), Color(0xFF8F5B3C)),
-                endY = h,
-            ),
-        )
-        drawCircle(
-            color = Color(0xFFE8B875),
-            radius = h * 0.12f,
-            center = Offset(w * 0.79f, h * 0.25f),
-        )
-
-        val distantHill = Path().apply {
-            moveTo(0f, h * 0.68f)
-            cubicTo(w * 0.17f, h * 0.48f, w * 0.28f, h * 0.70f, w * 0.48f, h * 0.58f)
-            cubicTo(w * 0.70f, h * 0.42f, w * 0.83f, h * 0.70f, w, h * 0.53f)
-            lineTo(w, h)
-            lineTo(0f, h)
-            close()
-        }
-        drawPath(distantHill, Color(0xFF435348))
-        val foregroundHill = Path().apply {
-            moveTo(0f, h * 0.81f)
-            cubicTo(w * 0.25f, h * 0.60f, w * 0.44f, h * 0.83f, w * 0.67f, h * 0.70f)
-            cubicTo(w * 0.82f, h * 0.60f, w * 0.93f, h * 0.73f, w, h * 0.65f)
-            lineTo(w, h)
-            lineTo(0f, h)
-            close()
-        }
-        drawPath(foregroundHill, Color(0xFF263A32))
-
-        val buildingLeft = w * 0.29f
-        val buildingTop = h * 0.40f
-        val buildingWidth = w * 0.43f
-        val buildingHeight = h * 0.40f
-        drawRect(
-            color = Color(0xFF8A5638),
-            topLeft = Offset(buildingLeft, buildingTop),
-            size = Size(buildingWidth, buildingHeight),
-        )
-        val roof = Path().apply {
-            moveTo(buildingLeft - w * 0.045f, buildingTop)
-            lineTo(buildingLeft + buildingWidth * 0.5f, h * 0.24f)
-            lineTo(buildingLeft + buildingWidth + w * 0.045f, buildingTop)
-            close()
-        }
-        drawPath(roof, Color(0xFF382B27))
-        drawRect(
-            color = Color(0xFF45352C),
-            topLeft = Offset(buildingLeft + buildingWidth * 0.76f, h * 0.25f),
-            size = Size(w * 0.055f, h * 0.17f),
-        )
-        drawRect(
-            color = Color(0xFFFFCB79),
-            topLeft = Offset(buildingLeft + buildingWidth * 0.13f, buildingTop + h * 0.10f),
-            size = Size(w * 0.08f, h * 0.10f),
-        )
-        drawRect(
-            color = Color(0xFFFFCB79),
-            topLeft = Offset(buildingLeft + buildingWidth * 0.78f, buildingTop + h * 0.10f),
-            size = Size(w * 0.08f, h * 0.10f),
-        )
-        drawLine(
-            color = Color(0xFF70452F),
-            start = Offset(buildingLeft + buildingWidth * 0.17f, buildingTop + h * 0.15f),
-            end = Offset(buildingLeft + buildingWidth * 0.17f, buildingTop + h * 0.25f),
-            strokeWidth = w * 0.008f,
-        )
-        drawLine(
-            color = Color(0xFF70452F),
-            start = Offset(buildingLeft + buildingWidth * 0.82f, buildingTop + h * 0.15f),
-            end = Offset(buildingLeft + buildingWidth * 0.82f, buildingTop + h * 0.25f),
-            strokeWidth = w * 0.008f,
-        )
-        drawRoundRect(
-            color = Color(0xFF49342A),
-            topLeft = Offset(buildingLeft + buildingWidth * 0.42f, buildingTop + h * 0.22f),
-            size = Size(buildingWidth * 0.18f, h * 0.18f),
-            cornerRadius = CornerRadius(w * 0.012f),
-        )
-
-        repeat(3) { index ->
-            val barrelWidth = w * 0.07f
-            val barrelHeight = h * 0.24f
-            val x = w * (0.68f + index * 0.075f)
-            val y = h * 0.69f - index * h * 0.015f
-            drawRoundRect(
-                color = Color(0xFFA96B3F),
-                topLeft = Offset(x, y),
-                size = Size(barrelWidth, barrelHeight),
-                cornerRadius = CornerRadius(barrelWidth * 0.22f),
-            )
-            drawLine(
-                color = Color(0xFF593A2A),
-                start = Offset(x + barrelWidth * 0.18f, y + barrelHeight * 0.3f),
-                end = Offset(x + barrelWidth * 0.82f, y + barrelHeight * 0.3f),
-                strokeWidth = w * 0.006f,
-            )
-            drawLine(
-                color = Color(0xFF593A2A),
-                start = Offset(x + barrelWidth * 0.18f, y + barrelHeight * 0.7f),
-                end = Offset(x + barrelWidth * 0.82f, y + barrelHeight * 0.7f),
-                strokeWidth = w * 0.006f,
-            )
-        }
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color.Transparent, Color(0xD918120E)),
-                startY = h * 0.34f,
-                endY = h,
-            ),
-        )
-    }
+    DistilleryPhoto(Modifier.fillMaxWidth().height(height))
 }
 
 @Composable
@@ -711,11 +661,9 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 private fun NavigationTile(
     title: String,
     detail: String,
-    artwork: Artwork,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ArtworkIcon(artwork, Modifier.width(38.dp).height(38.dp), MaterialTheme.colorScheme.primary)
     Card(
         onClick = onClick,
         modifier = modifier,

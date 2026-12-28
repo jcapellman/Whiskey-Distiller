@@ -11,11 +11,19 @@ An Android-only whiskey distillery management game. Build warehouses, produce an
 
 ## Graphics and interface
 
-The interface features original, scalable Compose illustrations, screen-specific motifs, and dashboard icons. It follows Android system light and dark themes.
+The interface uses a bundled, AI-generated photorealistic copper-still and oak-barrel scene, with dark overlays for readable headings. This is generated artwork, not a photograph of an actual distillery, and works offline. The cartoon scenery and repeating illustrated motifs have been removed. The app follows Android system light and dark themes.
 
 ## Playing
 
-Create a warehouse, then start a batch from **Batch Management**. Production costs $20 per barrel, and storage costs $10 per barrel each quarter. Release a batch at any age for $30 per barrel plus $15 per barrel per quarter aged. Releases free warehouse space and add proceeds to your cash; production, releases, and storage appear in Financials. Advancing a quarter shows the storage cost before you confirm. If you have no batches and cannot afford production, emergency funding can restore your cash to $100.
+Create a warehouse, then start a batch from **Batch Management**. Standard, Select, and Reserve production cost $20, $30, and $45 per barrel and start with different quality ranges. Each batch's initial quality varies by up to five points and is saved permanently. Fresh oak matures faster and adds up to 30 quality points; refill oak takes 12 months longer but adds up to 45 (quality is capped at 100). Spirit types have different maturation peaks, and aging beyond the peak reduces quality. Storage costs $10 per barrel each quarter.
+
+**Bottle a release** to freeze its quality and free warehouse space. Choose 80, 100, or 120 proof and Value, Standard, or Premium wholesale pricing. Higher proof yields fewer cases; 120-proof spirit bottled before 12 months also loses quality. Bottling does **not** pay cash immediately: subsequent quarters sell a limited number of cases according to quality, price, and seasonal demand. Releases of the same spirit share a market limit, filled oldest-first. Adjust prices on unsold releases to trade margin for faster sales; inventory, earned revenue, and sales transactions are saved locally.
+
+**Advance to Next Quarter** acts immediately, without a confirmation popup. Upcoming storage costs and a debt warning appear inline. Batches age three months and bottled releases generate sales. Emergency funding is available only when no batches or unsold releases remain and cash is below $20.
+
+Starting or loading a game makes its dashboard the navigation root: its Back link is disabled, but management screens can return to the dashboard. Existing Android saves are migrated without deleting games, batches, or financial history; legacy batches receive Standard production and fresh-oak defaults.
+
+The C# models included quality, proof, and release inventory/revenue, but did not implement their economics. These rules bring those concepts into playable form rather than claim exact C# parity. Prices, yields, and maturation times are compressed game values, not real-world production guidance. Advertising, competitions, special-release campaigns, and a victory condition are not implemented yet.
 
 ## Build
 
@@ -29,7 +37,7 @@ Install SDK platform `platforms;android-37.2` and build tools `36.0.0`, set `JAV
 
 The installable, automatically debug-signed APK is at `app/build/outputs/apk/debug/app-debug.apk`. No release signing credentials are required.
 
-With an Android device or emulator connected, run the gameplay database checks with `./gradlew :app:installDebug :app:installDebugAndroidTest` followed by `adb shell am instrument -w com.whiskeydistiller.test/com.whiskeydistiller.GameplayTestRunner`.
+With an Android device or emulator connected, run the gameplay database checks with `./gradlew :app:installDebug :app:installDebugAndroidTest` followed by `adb shell am instrument -w com.whiskeydistiller.test/com.whiskeydistiller.GameplayTestRunner`. The runner checks quality and aging tradeoffs, proof/yield, pricing and seasonal demand, deferred sales, game isolation, shared market limits, persistence, and migration of older saves.
 
 ## Test on your Android device
 
