@@ -6,3 +6,8 @@ AppPackages/
 BundleArtifacts/
 *.csproj.user
 *.pfx
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
